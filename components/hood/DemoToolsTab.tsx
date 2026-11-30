@@ -7,6 +7,7 @@ import { useIncidents } from "@/components/ui/IncidentProvider";
 import { apiHeaders } from "@/lib/api";
 import type { ResetResult } from "@/lib/demoReset";
 import { GENERATOR_GROUPS, GENERATORS } from "@/lib/generator/catalog";
+import { resetRunningSpend } from "@/lib/runningSpend";
 import type { DemoResetResponse } from "@/pages/api/demo-reset";
 
 // Every control a demo needs, in one place a user can find without knowing
@@ -25,6 +26,10 @@ const RESTING_STATES: { what: string; state: string }[] = [
     state: "Default rule on Personalized Picks (its trigger doesn't switch it back)",
   },
   { what: "Personal Stylist", state: "Default rule on whichever model you start from" },
+  {
+    what: "Swag Assistant",
+    state: "Spend rule on whichever model you start from, and every shopper's spend at 0",
+  },
   {
     what: "Smart Search",
     state: "Default rule on Llama 4 Maverick, with Search model outage off",
@@ -60,6 +65,8 @@ function ResetDemo({ onReset }: { onReset: () => void }) {
     try {
       const res = await fetch("/api/demo-reset", { method: "POST", headers: await apiHeaders() });
       const body = (await res.json()) as DemoResetResponse;
+      // The server has cleared its totals, so this tab's copy goes too.
+      if (body.configured) resetRunningSpend();
       setConfigured(body.configured);
       setResults(body.results ?? null);
     } catch {

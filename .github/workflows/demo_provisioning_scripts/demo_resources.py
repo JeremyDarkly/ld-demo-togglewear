@@ -511,6 +511,24 @@ METRICS = [
      'success_criteria': 'HigherThanBaseline',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'personal-stylist', 'togglewear']},
+    # Sent by the store (pages/api/swag-assistant) after each Swag Assistant
+    # reply to a signed-in shopper: the running_spend_cents their replies
+    # have cost so far, the total the spend rule matches on. Not a guardrail
+    # of the rollout on that rule, since cheaper is what Haiku is for; it
+    # shows the saving beside the judges' scores.
+    {'metric_key': 'running-spend-cents',
+     'metric_name': 'Running Spend (cents)',
+     'event_key': 'running-spend-cents',
+     'metric_description': 'What a signed-in shopper\'s Swag Assistant replies have cost so far, '
+                           'in cents, after each reply: the running_spend_cents the spend rule '
+                           'matches on.',
+     'numeric': True,
+     'unit': 'cents',
+     'success_criteria': 'LowerThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'swag-assistant', 'togglewear']},
     {'metric_key': 'ai-total-tokens',
      'metric_name': 'AI Total Tokens',
      'event_key': '$ld:ai:tokens:total',
@@ -1583,6 +1601,19 @@ def _llama_companion(judge_key, judge_name, variation_key, metric_key, judged, t
             'fallthrough': f'{variation_key}-llama'}
 
 
+# Member Concierge's prompt, shared by the Sonnet variation and the Haiku one
+# the spend rule releases, so the guarded rollout compares the models alone.
+_MEMBER_CONCIERGE_MESSAGES = [{'role': 'system', 'content': (
+    _SWAG_ASSISTANT_OPENING
+    + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
+      "the shopper is choosing, compare two or three options and say who each one "
+      "suits. When size matters, use the size chart from get-product-details to "
+      "recommend a size and explain the fit. When the shopper is a member, quote their "
+      "member price and mention any perk that applies. Write plain text with no "
+      "markdown, headings or bullet points, and separate paragraphs with a blank "
+      "line.\n\n"
+    + _SWAG_ASSISTANT_GROUNDING)}]
+
 # AI Configs — each one is created, then its variations, then the tools and
 # judges on every variation, then its targeting, and finally switched on.
 #
@@ -1591,6 +1622,8 @@ def _llama_companion(judge_key, judge_name, variation_key, metric_key, judged, t
 #                to be created first, which is why they lead the table
 #   rules        [variation key, clauses] targeting rules, in order
 #   fallthrough  the variation everyone else gets
+#   guarded_rollout  started once the config is on; on the default rule, or
+#                on the rule at index 'rule' when it has one
 AI_CONFIGS = [
     # ---- The judges ----
     #
@@ -1798,13 +1831,24 @@ AI_CONFIGS = [
     # Members get the second, matched on the same Gold and Platinum segments
     # the rest of the store targets, so switching shopper in the account menu
     # switches variation, and the chat header says which one is serving.
+    #
+    # Members whose chat has already cost 10 cents move to Member Concierge
+    # Lite, the same prompt on the cheaper Haiku. The store adds up what each
+    # signed-in shopper's replies cost (lib/runningSpend.ts) and sends it as
+    # running_spend_cents. The spend rule starts on Member Concierge, and the
+    # build starts a guarded rollout on it to Lite, which results_generator.py
+    # walks to 100%, so the judges show Haiku holding up before every
+    # high-spending member gets it. Guests send no total and never match it.
     {'config': {'config_key': 'swag-assistant',
                 'config_name': 'Swag Assistant',
                 'description': 'The chat assistant in the storefront (the button at the bottom '
                                'right). Everyone gets Standard (Amazon Nova 2 Lite, one to three '
                                'sentences); Gold and Platinum members get Member Concierge '
                                '(Claude Sonnet 4.6, fuller answers that compare options and '
-                               'explain fit). Both run on Bedrock, call four tools against the '
+                               'explain fit), until their chat has cost 10 cents '
+                               '(running_spend_cents): then Member Concierge Lite, the same '
+                               'prompt on Claude Haiku 4.5, released with a guarded rollout on '
+                               'that rule. All three run on Bedrock, call four tools against the '
                                'live catalog and the shopper\'s orders, and share the store '
                                'policies and brand voice snippets from the Library. The Accuracy, '
                                'Relevance and Coherence judges score every reply. Duration, '
@@ -1838,16 +1882,18 @@ AI_CONFIGS = [
                          'explains fit. Served to Gold and Platinum members.',
           'model': {'modelName': _SONNET_ID,
                     'parameters': {'maxTokens': 900, 'temperature': 0.6}},
-          'messages': [{'role': 'system', 'content': (
-              _SWAG_ASSISTANT_OPENING
-              + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
-                "the shopper is choosing, compare two or three options and say who each one "
-                "suits. When size matters, use the size chart from get-product-details to "
-                "recommend a size and explain the fit. When the shopper is a member, quote their "
-                "member price and mention any perk that applies. Write plain text with no "
-                "markdown, headings or bullet points, and separate paragraphs with a blank "
-                "line.\n\n"
-              + _SWAG_ASSISTANT_GROUNDING)}]}],
+          'messages': _MEMBER_CONCIERGE_MESSAGES},
+         # The same prompt on Claude Haiku 4.5, at about a third of Sonnet's
+         # price. The spend rule below releases it, with a guarded rollout, to
+         # members whose Swag Assistant replies have already cost 10 cents.
+         {'ai_config_version_key': 'member-concierge-lite',
+          'ai_model_config_key': _HAIKU,
+          'ai_config_version_name': 'Member Concierge Lite',
+          'description': 'Member Concierge\'s prompt on Claude Haiku 4.5, for members whose '
+                         'chat has already cost 10 cents.',
+          'model': {'modelName': _HAIKU_ID,
+                    'parameters': {'maxTokens': 900, 'temperature': 0.6}},
+          'messages': _MEMBER_CONCIERGE_MESSAGES}],
      'tools': ['search-products', 'get-product-details', 'get-member-perks', 'get-order-status'],
      'judges': [{'judgeConfigKey': 'togglewear-accuracy-judge', 'samplingRate': 1.0},
                 {'judgeConfigKey': 'togglewear-relevance-judge', 'samplingRate': 1.0},
@@ -1858,8 +1904,26 @@ AI_CONFIGS = [
      'environment': 'production',
      'rules': [['member-concierge',
                 [{'contextKind': 'user', 'attribute': 'segmentMatch', 'op': 'segmentMatch',
+                  'negate': False, 'values': ['gold-members', 'platinum-members']},
+                 {'contextKind': 'user', 'attribute': 'running_spend_cents',
+                  'op': 'greaterThanOrEqual', 'negate': False, 'values': [10]}]],
+               ['member-concierge',
+                [{'contextKind': 'user', 'attribute': 'segmentMatch', 'op': 'segmentMatch',
                   'negate': False, 'values': ['gold-members', 'platinum-members']}]]],
-     'fallthrough': 'standard'},
+     'fallthrough': 'standard',
+     # On the spend rule, not the default rule, which serves Standard to
+     # everyone else. The Personal Stylist's four steps, ten minutes in all,
+     # and its metrics: whether Haiku's answers hold up, not what they cost.
+     'guarded_rollout': {'rule': 0,
+                         'control': 'member-concierge',
+                         'target': 'member-concierge-lite',
+                         'metrics': ['ai-judge-accuracy',
+                                     'ai-judge-relevance',
+                                     'ai-completion-errors'],
+                         'stages': [{'allocation': 5000, 'durationMillis': 150000},
+                                    {'allocation': 10000, 'durationMillis': 150000},
+                                    {'allocation': 25000, 'durationMillis': 150000},
+                                    {'allocation': 50000, 'durationMillis': 150000}]}},
 
     # ---- The Personal Stylist ----
     #

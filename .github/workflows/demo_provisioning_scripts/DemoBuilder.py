@@ -463,7 +463,9 @@ class DemoBuilder:
     # An AI Config's guarded rollout, started at build time for
     # results_generator.py to walk to 100%. Its metrics are the AI ones in the
     # METRICS table, which create_metrics has made by now; they are checked
-    # for rather than assumed, so a missing one says which.
+    # for rather than assumed, so a missing one says which. With a 'rule',
+    # the rollout is on that targeting rule, by index, instead of the default
+    # rule; the rules are in place by now, in the order the spec lists them.
     def start_ai_config_guarded_rollout(self, key, env, rollout):
         missing = list(rollout["metrics"])
         for _ in range(12):
@@ -474,6 +476,12 @@ class DemoBuilder:
         if missing:
             print(f"    Error: no guarded rollout on {key}, metrics not found: {', '.join(missing)}")
             return
+        rule_id = None
+        if "rule" in rollout:
+            rule_id = self.ldproject.get_flag_rule_id(key, env, rollout["rule"])
+            if not rule_id:
+                print(f"    Error: no guarded rollout on {key}, rule {rollout['rule']} not found")
+                return
         res = self.ldproject.add_ai_agent_guarded_rollout(
             key,
             env,
@@ -482,9 +490,11 @@ class DemoBuilder:
             control_key=rollout["control"],
             target_key=rollout["target"],
             stages=rollout["stages"],
+            rule_id=rule_id,
         )
         if res is not None and res.status_code < 300:
-            print(f"    Guarded rollout started: {rollout['control']} to {rollout['target']}")
+            where = f" on rule {rollout['rule']}" if rule_id else ""
+            print(f"    Guarded rollout started{where}: {rollout['control']} to {rollout['target']}")
 
     # Create and run all the experiments (definitions live in the EXPERIMENTS table above)
     def create_and_run_experiments(self):

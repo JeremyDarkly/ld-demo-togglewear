@@ -1,6 +1,7 @@
 import {
   useEffect,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactNode,
 } from "react";
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/DeveloperToolbar";
 import { useShopper } from "@/components/ui/ShopperProvider";
 import { contextFor } from "@/lib/ldContext";
+import { runningSpend, subscribeRunningSpend } from "@/lib/runningSpend";
 import { DEFAULT_SHOPPER_ID, shopperById } from "@/lib/shopper";
 
 // The LaunchDarkly client, owned above the pages so navigating doesn't tear it
@@ -130,16 +132,22 @@ export default function LaunchDarklyProvider({
 // Diane sends tier "platinum".
 //
 // The cart goes too, so emptying it takes the cart reminder banner away
-// without a reload.
+// without a reload, and so does the Swag Assistant's running spend, so the
+// chat header switches model with the spend rule.
 function ShopperIdentity({ children }: { children: ReactNode }) {
   const client = useLDClient();
   const { person, role } = useShopper();
   const { count, returning } = useCart();
+  const spent = useSyncExternalStore(
+    subscribeRunningSpend,
+    () => runningSpend(person.id),
+    () => 0,
+  );
 
   useEffect(() => {
     if (!client) return;
-    client.identify(contextFor(person, role, { count, returning }));
-  }, [client, person, role, count, returning]);
+    client.identify(contextFor(person, role, { count, returning }, spent));
+  }, [client, person, role, count, returning, spent]);
 
   return <>{children}</>;
 }

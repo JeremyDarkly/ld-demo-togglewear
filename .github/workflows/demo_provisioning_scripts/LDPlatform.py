@@ -3471,11 +3471,14 @@ class LDPlatform:
         control_key=None,
         target_key=None,
         stages=None,
+        rule_id=None,
     ):
         # control_key and target_key name the variations to roll out from
         # and to; without them it falls back to list order, which the API does
         # not promise. stages overrides the days presets, as in
-        # add_guarded_rollout.
+        # add_guarded_rollout. rule_id puts the rollout on that targeting rule
+        # rather than the default rule; the config's rule IDs are its flag's
+        # (get_flag_rule_id).
         # Since this is likely going to be added immediately after
         # creating an AI config, we're going to sleep for 2 seconds. Otherwise
         # adding the guarded rollout doesn't consistently take.
@@ -3530,6 +3533,7 @@ class LDPlatform:
                     release_kind="guarded",
                     metrics=metrics,
                     rollback=rollback,
+                    rule_id=rule_id,
                 ),
             ],
         }

@@ -1,5 +1,6 @@
 import { GENERATORS } from "@/lib/generator/catalog";
 import { stopGenerator } from "@/lib/generator/runner";
+import { resetRunningSpend } from "@/lib/runningSpend";
 
 // Puts the flags and the AgentControl config a demo changes back to how
 // DemoBuilder leaves them, for the Reset demo button in Under the hood.
@@ -113,7 +114,14 @@ export async function resetDemo(): Promise<ResetResult[]> {
   // testing one would turn flag 13 back on a couple of minutes later.
   GENERATORS.forEach(({ id }) => stopGenerator(id));
 
-  return Promise.all(
+  // Kept in this process rather than in LaunchDarkly, so nothing can fail.
+  // The browser clears its own copy (components/hood/DemoToolsTab.tsx).
+  const spend: ResetResult = {
+    what: "Swag Assistant running spend",
+    outcome: resetRunningSpend() ? "reset" : "unchanged",
+  };
+
+  const results = await Promise.all(
     RESETS.map(async (reset): Promise<ResetResult> => {
       try {
         const changed = "flag" in reset ? await resetFlag(project, reset) : await resetConfig(project, reset);
@@ -123,4 +131,5 @@ export async function resetDemo(): Promise<ResetResult[]> {
       }
     }),
   );
+  return [...results, spend];
 }

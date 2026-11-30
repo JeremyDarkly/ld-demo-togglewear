@@ -1,3 +1,4 @@
+import { RUNNING_SPEND_ATTRIBUTE } from "./runningSpend";
 import { isGuest, type Person, type ShopperRole } from "./shopper";
 
 // The LaunchDarkly context a shopper is evaluated against.
@@ -19,6 +20,12 @@ import { isGuest, type Person, type ShopperRole } from "./shopper";
 // only returning carts of three or more items — without touching the app.
 // Either changing re-identifies, which is what lets the banner change the
 // moment the cart empties.
+//
+// running_spend_cents is what this shopper's Swag Assistant replies have cost
+// so far, as the last reply said (lib/runningSpend.ts), which the Swag
+// Assistant's spend rule matches on. The server evaluates the config with its
+// own total; this copy is for the chat header, which reads the config's flag
+// here and would otherwise name the wrong model once the rule matched.
 
 // The key is what a percentage rollout buckets by, and it is the person's own
 // id so that a given shopper lands on the same side of a rollout every time.
@@ -40,11 +47,13 @@ import { isGuest, type Person, type ShopperRole } from "./shopper";
 // who flag 08's experiment runs on, and the cart rules sit above it: if a
 // guest's cart were sent, a guest coming back to one would move out of the
 // experiment and onto the reminder, taking their add-to-cart and order
-// events with them, which is exactly the traffic the experiment measures.
+// events with them, which is exactly the traffic the experiment measures. No
+// running spend: see lib/runningSpend.ts for why a guest has none.
 export function contextFor(
   person: Person,
   role: ShopperRole,
   cart: { count: number; returning: boolean } = { count: 0, returning: false },
+  runningSpendCents = 0,
 ) {
   if (isGuest(person)) {
     return { kind: "user" as const, anonymous: true };
@@ -62,5 +71,6 @@ export function contextFor(
     orderCount: person.orderCount,
     cartItemCount: cart.count,
     returningCart: cart.returning,
+    [RUNNING_SPEND_ATTRIBUTE]: runningSpendCents,
   };
 }

@@ -39,6 +39,12 @@ import {
 import { contextFromRequest, getServerClient } from "@/lib/ldServer";
 import { startAgentRun, type AgentRun } from "@/lib/llmTrace";
 import { productBySlug } from "@/lib/products";
+import {
+  addRunningSpend,
+  costCents,
+  roundCents,
+  withRunningSpend,
+} from "@/lib/runningSpend";
 import { TIER_LABELS, isGuest, shopperById } from "@/lib/shopper";
 import {
   SWAG_ASSISTANT_KEY,
@@ -89,6 +95,10 @@ const MAX_HISTORY = 12;
 
 // Cards for the products the reply actually names, at most this many.
 const MAX_CARDS = 3;
+
+// Sent after each reply to a signed-in shopper with their running spend, the
+// total the spend rule matches on (demo_resources.py's METRICS).
+const RUNNING_SPEND_EVENT = "running-spend-cents";
 
 // A reply that quotes a price when no tool ran came from the model's memory,
 // which knows nothing of this catalogue: Nova 2 Lite once offered a $45
@@ -311,7 +321,10 @@ async function handler(
 
   await LDObserve.runWithHeaders("swagAssistant.reply", req.headers, async (span) => {
     const { secureSessionId, requestId } = LDObserve.parseHeaders(req.headers);
-    const context = contextFromRequest(req.headers);
+    // With this shopper's running spend from the server's own total, which
+    // is what the spend rule reads, so the browser cannot talk its way onto
+    // a variation.
+    const context = withRunningSpend(contextFromRequest(req.headers));
     const person = shopperById(typeof context.key === "string" ? context.key : "");
 
     // Whether the config is on, and which variation and model this shopper
@@ -403,12 +416,24 @@ async function handler(
     const replyId = randomUUID();
     rememberReply(replyId, ran.trackData);
 
+    // Every model call in the reply counts, looking up a price again
+    // included, on the model that answered. The next question is evaluated
+    // with the new total.
+    let runningSpendCents: number | undefined;
+    if (!context.anonymous && typeof context.key === "string") {
+      const cost = costCents(modelName, result.metrics.tokens);
+      runningSpendCents = roundCents(addRunningSpend(context.key, cost ?? 0));
+      client?.track(RUNNING_SPEND_EVENT, withRunningSpend(context), undefined, runningSpendCents);
+      span.setAttribute("ai.running_spend_cents", runningSpendCents);
+    }
+
     res.status(200).json({
       text: result.content,
       productSlugs: productsNamed(result.content, tools.seenSlugs),
       orderRefs: ordersNamed(result.content, tools.seenOrders),
       replyId,
       servedBy: served,
+      runningSpendCents,
     });
 
     // Who the shopper is opens it, as the prompt was told, so a reply that
