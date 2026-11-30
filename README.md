@@ -114,11 +114,14 @@ Every model call in the store goes through an AI Config, so the model, the promp
 
 - Everyone gets **Standard**: Amazon Nova 2 Lite, short answers.
 - Gold and Platinum members get **Member Concierge**: Claude Sonnet 4.6, fuller answers that compare options and explain fit.
+- Once a member's chat has cost 10 cents, a rule above theirs serves **Member Concierge Lite**: the same prompt on Claude Haiku 4.5, at about a third of the price. The store adds up what each signed-in shopper's replies cost, from their tokens and Bedrock's US prices in `lib/runningSpend.ts`, and sends it with their context as `running_spend_cents`. A guest has no total and never matches. Each reply also sends the total as a **Running Spend (cents)** event. Judges don't count towards it, and nor do the store's other agents.
+- The build releases Lite on that rule with a guarded rollout watching AI Judge Accuracy, AI Judge Relevance and AI Completion Errors, which the results generator walks to 100% in about ten minutes. The rule's threshold can be changed in LaunchDarkly without a deploy.
 - Both call four tools against the live catalog and the shopper's orders (`search-products`, `get-product-details`, `get-member-perks`, `get-order-status`), and share the Store Policies and Brand Voice prompt snippets.
 - `search-products` can sort by price, so "the most expensive item" or "the cheapest hoodie" is the store's answer rather than the model's reading of a list.
 - A reply that quotes a price when no tool ran came from the model's memory, so the store asks it once to look it up and answer again. Markdown bold is stripped, since the chat shows text as typed.
 - Shoppers can rate each reply with a thumb, which is recorded as feedback.
 - **To demo:** sign in as Alex, open the chat and ask "Help me pick a hoodie". Then change the Gold and Platinum rule to Standard, and the chat header switches to Nova 2 Lite within a second. Switch the config off and the assistant falls back to scripted replies.
+- **To demo the spend rule:** as Alex, keep asking. A reply on Sonnet costs a few cents, so after a few questions the header switches to Member Concierge Lite · Claude Haiku 4.5. Reset demo sets every shopper's spend back to 0. The totals are kept in the store's memory, so a redeploy also clears them.
 
 **Personal Stylist** (completion). The "Your stylist's take" card on every product page, written for the shopper from the product, their past orders and the catalog:
 
@@ -233,7 +236,7 @@ Everything in it is safe to show on a customer call: the code uses the docs' pla
 
 ### Resetting after a demo
 
-Most demos leave something changed. **Reset demo**, in the Demo tools tab of Under the hood, puts everything in this table back except Personal Stylist, turns both outages off and stops the generator. It shows what it changed, and LaunchDarkly's audit log records each change as made by the reset.
+Most demos leave something changed. **Reset demo**, in the Demo tools tab of Under the hood, puts everything in this table back except Personal Stylist and the Swag Assistant's spend rule, sets every shopper's Swag Assistant spend back to 0, turns both outages off and stops the generator. It shows what it changed, and LaunchDarkly's audit log records each change as made by the reset.
 
 The button changes LaunchDarkly, which the store's SDK keys can't, so each environment gets its own reset key. DemoBuilder creates it as a service token named `togglewear-reset-<project key>`, allowed only to turn these four flags on or off, set their default rules and change Smart Search's targeting, in that project's production environment. The Rebuild workflow replaces it and the Delete workflow removes it. An environment built before the button says to put things back by hand.
 
@@ -246,6 +249,7 @@ To put a flag back by hand:
 | 13 Card Testing Protection | Off |
 | 14 Recommendation Engine | Default rule on Personalized Picks (an adaptive trigger doesn't switch it back) |
 | Personal Stylist | Default rule on whichever model you want to start from |
+| Swag Assistant | Spend rule on whichever model you want to start from. Reset demo sets every shopper's running spend back to 0 |
 | Smart Search | Default rule on Llama 4 Maverick (an adaptive trigger doesn't switch it back), and **Search model outage** off in the account menu |
 
 If an environment has drifted too far, run the **Rebuild** workflow.
@@ -369,6 +373,7 @@ Every workflow begins by checking the name it was given against `^[a-z0-9-]{1,30
 │   ├── fraudAgent.ts         The Order Review's risk rules and thresholds
 │   ├── aiServer.ts           The LaunchDarkly AI client and shared AI helpers
 │   ├── codeChecks.ts         The offline evals' code checks, run on live replies behind flag 15
+│   ├── runningSpend.ts       Each shopper's Swag Assistant spend, for its spend rule
 │   ├── llmTrace.ts           Conversation traces for the AI routes
 │   ├── activity.ts           The server activity the Live tab shows
 │   ├── ldServer.ts           The LaunchDarkly server client
@@ -377,6 +382,7 @@ Every workflow begins by checking the name it was given against `^[a-z0-9-]{1,30
 ├── public/                   Images and icons
 ├── scripts/                  tool-call-errors.test.mjs: runs the tool loops on a scripted model, no credentials
 │                             code-checks.test.mjs: runs the code checks over the shared cases, no credentials
+│                             running-spend.test.mjs: the Swag Assistant's spend totals and contexts, no credentials
 │                             swag-tool-results.mjs: regenerates the Swag Assistant dataset's tool results
 │                             swag-tools.mjs: calls the Swag Assistant's tools, for the offline evals' stand-ins
 ├── styles/                   Global CSS and the Söhne fonts

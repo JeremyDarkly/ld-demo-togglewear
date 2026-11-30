@@ -14,10 +14,14 @@ Two guarded release scenarios, one per flag:
                                   and then sharply, until LaunchDarkly detects
                                   the regression and rolls the flag back.
 
-And one on an AI Config:
+And two on AI Configs:
 
     Personal Stylist           -> Claude Opus 5.5's notes score better with
                                   the judges than Sonnet 4.6's, so the rollout
+                                  advances to 100% untouched.
+    Swag Assistant spend rule  -> Claude Haiku 4.5 answers members past the
+                                  spend threshold as well as Sonnet 4.6 does,
+                                  for less, so the rollout on the rule
                                   advances to 100% untouched.
 
 Each loop polls its flag and exits once its measured rollout is over, whether
@@ -106,6 +110,19 @@ STYLIST_JUDGES = (
 # on Sonnet's notes: the same rate as the Cmd+K generator's
 STYLIST_SUGGESTION_KEY = "stylist-suggestion-added"
 STYLIST_TAKE_RATE = 0.2
+
+# The Swag Assistant's spend rule, the AI Config rollout on a rule: members
+# whose chat has cost SWAG_SPEND_THRESHOLD cents or more, the rule's clauses in
+# demo_resources.py, and what each reply costs on each model, roughly
+SWAG_CONFIG_KEY = "swag-assistant"
+SWAG_SPEND_RULE = 0
+SWAG_LITE = "member-concierge-lite"
+SWAG_SPEND_THRESHOLD = 10
+SWAG_JUDGES = (
+    ("togglewear-accuracy-judge", "$ld:ai:judge:accuracy", 0.87),
+    ("togglewear-relevance-judge", "$ld:ai:judge:relevance", 0.86),
+)
+SWAG_RUNNING_SPEND_KEY = "running-spend-cents"
 
 # Cart Recovery, the AI Config experiment
 CART_RECOVERY_CONFIG_KEY = "cart-recovery-agent"
@@ -370,6 +387,17 @@ def is_measured_rollout(flag_details):
         return False
 
 
+def is_rule_rollout(flag_details, index):
+    """is_measured_rollout for the targeting rule at index rather than the
+    default rule."""
+    try:
+        rules = flag_details["environments"][ENVIRONMENT_KEY].get("rules", [])
+        return index < len(rules) and rules[index].get("rollout") is not None
+    except Exception as e:
+        logging.error(f"Error checking measured rollout: {e}")
+        return False
+
+
 def generate_shopper_context():
     """A plausible ToggleWear shopper.
 
@@ -445,8 +473,9 @@ def evaluate_flags_by_tag(client, tag, evaluations=200):
     logging.info("Flag evaluation complete.")
 
 
-def _wait_for_rollout(flag_key, label, max_retries=6):
-    """Block until the flag's rollout is live.
+def _wait_for_rollout(flag_key, label, max_retries=6, rule=None):
+    """Block until the flag's rollout is live, on the default rule or on
+    the targeting rule at index rule.
 
     create_flag and the rollout patch land moments before this runs, and the
     rollout takes a beat to become visible on the API. Tracking events before
@@ -456,7 +485,9 @@ def _wait_for_rollout(flag_key, label, max_retries=6):
     for attempt in range(1, max_retries + 1):
         time.sleep(5)
         details = get_flag_details(flag_key)
-        if details and is_measured_rollout(details):
+        live = details and (is_measured_rollout(details) if rule is None
+                            else is_rule_rollout(details, rule))
+        if live:
             logging.info(f"{label} rollout is ready.")
             return True
         logging.info(f"  not ready yet ({attempt}/{max_retries})")
@@ -1062,6 +1093,101 @@ def personal_stylist_healthy_generator(client, stop_event):
     logging.info("Personal Stylist generator finished.")
 
 
+# --------------------------- Swag Assistant spend rule, healthy AI Config
+
+def generate_high_spend_member_context():
+    """A Gold or Platinum member whose chat has already cost more than the
+    spend rule's threshold, with running_spend_cents as the store sends it."""
+    builder = Context.builder(f"shopper-{uuid.uuid4()}")
+    builder.set("role", "shopper")
+    builder.set("tier", random.choices(["gold", "platinum"], weights=[75, 25])[0])
+    builder.set("running_spend_cents",
+                round(random.uniform(SWAG_SPEND_THRESHOLD, SWAG_SPEND_THRESHOLD * 4), 2))
+    return builder.build()
+
+
+def swag_spend_rule_healthy_generator(client, stop_event):
+    """Claude Haiku 4.5 answers high-spending members as well as Sonnet 4.6.
+
+    The same approach as the Personal Stylist's: a made-up member past the
+    threshold is evaluated, the guarded rollout on the spend rule decides
+    their model, and what a real reply records in
+    pages/api/swag-assistant is tracked by hand. No model is called.
+
+    Both models' judge scores have the same mean, and Haiku's replies cost
+    about a third of Sonnet's, so the rollout finds no regression and walks
+    to 100%.
+    """
+    if not client.is_initialized():
+        logging.error("LaunchDarkly client is not initialized.")
+        return
+
+    if not _wait_for_rollout(SWAG_CONFIG_KEY, "Swag Assistant spend rule", rule=SWAG_SPEND_RULE):
+        return
+
+    logging.info("Swag Assistant spend rule generator running.")
+    disabled = {"_ldMeta": {"enabled": False}}
+    status_check_counter = 0
+    replies = 0
+
+    while True:
+        if status_check_counter >= 100:
+            details = get_flag_details(SWAG_CONFIG_KEY)
+            if not details or not is_rule_rollout(details, SWAG_SPEND_RULE):
+                logging.info(f"Swag Assistant spend rule rollout finished after {replies} replies.")
+                stop_event.set()
+                break
+            status_check_counter = 0
+
+        try:
+            ctx = generate_high_spend_member_context()
+            value = client.variation(SWAG_CONFIG_KEY, ctx, disabled)
+            status_check_counter += 1
+            meta = value.get("_ldMeta", {})
+            if not meta.get("enabled"):
+                time.sleep(0.05)
+                continue
+
+            data = {
+                "runId": str(uuid.uuid4()),
+                "configKey": SWAG_CONFIG_KEY,
+                "variationKey": meta.get("variationKey", ""),
+                "version": meta.get("version", 1),
+                "modelName": value.get("model", {}).get("name", ""),
+                "providerName": value.get("provider", {}).get("name", ""),
+                "modelVersion": meta.get("modelVersion"),
+                "modelKey": meta.get("modelKey"),
+            }
+            on_lite = data["variationKey"] == SWAG_LITE
+
+            duration = int(min(9000, max(1500, random.gauss(3200 if on_lite else 4800, 700))))
+            client.track("$ld:ai:duration:total", ctx, data, duration)
+            if random.random() < 0.01:
+                client.track("$ld:ai:generation:error", ctx, data, 1)
+            else:
+                client.track("$ld:ai:generation:success", ctx, data, 1)
+                tokens_in = random.randint(7000, 11000)
+                tokens_out = random.randint(150, 350)
+                client.track("$ld:ai:tokens:input", ctx, data, tokens_in)
+                client.track("$ld:ai:tokens:output", ctx, data, tokens_out)
+                client.track("$ld:ai:tokens:total", ctx, data, tokens_in + tokens_out)
+                for judge_key, metric_key, mean in SWAG_JUDGES:
+                    score = min(1.0, max(0.0, random.gauss(mean, 0.06)))
+                    client.track(metric_key, ctx, {**data, "judgeConfigKey": judge_key}, score)
+                # lib/runningSpend.ts's US prices, per million tokens.
+                price_in, price_out = (1.10, 5.50) if on_lite else (3.30, 16.50)
+                cost = (tokens_in * price_in + tokens_out * price_out) / 1e6 * 100
+                spent = ctx.get("running_spend_cents") + cost
+                client.track(SWAG_RUNNING_SPEND_KEY, ctx, None, round(spent, 4))
+            replies += 1
+            time.sleep(0.05)
+        except Exception as e:
+            logging.error(f"Error generating Swag Assistant metrics: {e}")
+            continue
+
+    logging.info("Swag Assistant spend rule generator finished.")
+
+
 def experiments_generator(client):
     """The five experiments one after another, on their own thread."""
     if not client.is_initialized():
@@ -1126,6 +1252,9 @@ def generate_results(project_key, api_key):
     stylist_stop = threading.Event()
     stylist_thread = threading.Thread(
         target=personal_stylist_healthy_generator, args=(client, stylist_stop))
+    swag_stop = threading.Event()
+    swag_thread = threading.Thread(
+        target=swag_spend_rule_healthy_generator, args=(client, swag_stop))
     # Alongside the guarded releases rather than before them, which would hold
     # their traffic back while their rollout stages ran on regardless.
     experiments_thread = threading.Thread(
@@ -1134,12 +1263,15 @@ def generate_results(project_key, api_key):
     inventory_thread.start()
     order_thread.start()
     stylist_thread.start()
+    swag_thread.start()
     experiments_thread.start()
 
     logging.info("Guarded release generators running.")
     logging.info("  06 Live Inventory Service should reach 100% in about 10 minutes.")
     logging.info("  07 Order Pipeline v2 should be rolled back around minute 5 to 7.")
     logging.info("  Personal Stylist should reach Claude Opus 5.5 at 100% in about 10 minutes.")
+    logging.info("  The Swag Assistant's spend rule should reach Member Concierge Lite at 100% "
+                 "in about 10 minutes.")
 
     # Safety cap. The healthy scenario is the slower of the two at about ten
     # minutes, so this has to comfortably exceed that or provisioning would
@@ -1149,9 +1281,10 @@ def generate_results(project_key, api_key):
     inventory_thread.join(timeout=MAX_GENERATOR_WAIT)
     order_thread.join(timeout=MAX_GENERATOR_WAIT)
     stylist_thread.join(timeout=MAX_GENERATOR_WAIT)
+    swag_thread.join(timeout=MAX_GENERATOR_WAIT)
     experiments_thread.join(timeout=MAX_GENERATOR_WAIT)
 
-    threads = (inventory_thread, order_thread, stylist_thread, experiments_thread)
+    threads = (inventory_thread, order_thread, stylist_thread, swag_thread, experiments_thread)
     still_running = [t for t in threads if t.is_alive()]
     if still_running:
         logging.warning(

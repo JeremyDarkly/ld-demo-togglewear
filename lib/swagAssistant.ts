@@ -103,6 +103,9 @@ export type SwagAssistantReply = {
   replyId?: string;
   servedBy?: ServedBy;
   scripted?: boolean;
+  // What this shopper's replies have cost so far, in cents, this one
+  // included (lib/runningSpend.ts). Not sent for a guest.
+  runningSpendCents?: number;
 };
 
 export type FeedbackKind = "positive" | "negative";

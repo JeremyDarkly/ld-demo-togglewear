@@ -14,6 +14,7 @@ import { useShopper } from "@/components/ui/ShopperProvider";
 import { ordersFor, type PastOrder } from "@/lib/account";
 import { apiHeaders } from "@/lib/api";
 import { productBySlug, type Product } from "@/lib/products";
+import { setRunningSpend } from "@/lib/runningSpend";
 import {
   SWAG_ASSISTANT_KEY,
   greetingFor,
@@ -180,6 +181,10 @@ export function SwagAssistantProvider({ children }: { children: ReactNode }) {
         });
         if (!res.ok) throw new Error(`Swag assistant answered ${res.status}`);
         const body = (await res.json()) as SwagAssistantReply;
+        // Into this shopper's context, so the header follows the spend rule.
+        if (typeof body.runningSpendCents === "number") {
+          setRunningSpend(person.id, body.runningSpendCents);
+        }
         const pastOrders = ordersFor(person);
         reply = {
           id: body.replyId ?? `reply-${Date.now()}`,
