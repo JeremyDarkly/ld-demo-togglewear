@@ -76,14 +76,16 @@ const need = (ok: boolean, field: string) => {
 
 // A probability or a confidence outside 0 to 1 is no answer either: it would
 // pass any threshold, or none.
-const isUnit = (value: unknown) =>
+export const isUnit = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 
 // Asks Jev questions about state. Retries once on a timeout or a 5xx, and
 // throws JevError on anything else that is not an answer to every question,
-// including a confidence or a noul that is not a number from 0 to 1. A noul
-// answer has only its noul; the others have a confidence and probabilities,
-// and a choice or a score besides.
+// including a confidence or a noul that is not a number from 0 to 1, a choice
+// that is not one of the question's criteria, and a score that is not one of
+// its levels, a whole number from 0 to levels - 1. A noul answer has only its
+// noul; the others have a confidence and probabilities, and a choice or a
+// score besides.
 export async function askJev(
   model: string,
   state: Record<string, unknown>,
@@ -136,8 +138,15 @@ export async function askJev(
       need(isUnit(answer?.noul), `answers.${name}.noul between 0 and 1`);
       continue;
     }
-    if (question.type === "choice") need(typeof answer?.choice === "string", `answers.${name}.choice`);
-    else need(typeof answer?.score === "number" && Number.isFinite(answer.score), `answers.${name}.score`);
+    if (question.type === "choice") {
+      need(typeof answer?.choice === "string" && answer.choice in question.criteria, `answers.${name}.choice among its criteria`);
+    } else {
+      const top = question.criteria.length - 1;
+      need(
+        Number.isInteger(answer?.score) && answer!.score! >= 0 && answer!.score! <= top,
+        `answers.${name}.score, a whole number from 0 to ${top}`,
+      );
+    }
     need(isUnit(answer?.confidence), `answers.${name}.confidence between 0 and 1`);
     need(answer?.probabilities !== null && typeof answer?.probabilities === "object", `answers.${name}.probabilities`);
   }

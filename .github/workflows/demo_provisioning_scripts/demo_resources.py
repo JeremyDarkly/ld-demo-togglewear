@@ -366,7 +366,10 @@ METRICS = [
     # Jev's five classifications of a reply, each sent by the store on the
     # reply's run, as the LLM judges' scores are, with ai-judge-jev as the
     # judge, so they chart on the Monitoring tab of the config that wrote the
-    # reply. Only while jev-alongside or jev-only is served.
+    # reply. Only while jev-alongside or jev-only is served, and only those
+    # for the judges the config has: accuracy and hallucination with the
+    # Accuracy judge, answers-question with Relevance, coherence and tone with
+    # Coherence.
     {'metric_key': 'ai-judge-jev-accuracy',
      'metric_name': 'AI Judge Jev Accuracy',
      'event_key': '$ld:ai:judge:jev-accuracy',
@@ -394,8 +397,8 @@ METRICS = [
     {'metric_key': 'ai-judge-jev-answers-question',
      'metric_name': 'AI Judge Jev Answers Question',
      'event_key': '$ld:ai:judge:jev-answers-question',
-     'metric_description': ('Jev\'s probability that a reply does what the shopper asked, or says plainly why it '
-                           'cannot.'),
+     'metric_description': ('Jev\'s probability that a reply does what was asked of it, the shopper\'s question '
+                           'or the request it was written from, or says plainly why it cannot.'),
      'numeric': True,
      'unit': 'score',
      'success_criteria': 'HigherThanBaseline',
@@ -441,8 +444,11 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'jev-judge', 'togglewear']},
-    # Jev's tokens at the price on its model config, which the variation can
-    # override with model.custom.cost_per_input_token.
+    # Jev's tokens at a fixed default price in lib/jevJudge.ts, which the
+    # variation can override with model.custom.cost_per_input_token and
+    # cost_per_output_token. The default is LaunchDarkly's global
+    # TypeSafe.jev-1.14.0 model config price: 4.2e-8 US dollars per input
+    # token, and 0 per output token, as output is not billed.
     {'metric_key': 'jev-judge-cost-cents',
      'metric_name': 'Jev Judge Cost',
      'event_key': 'jev-judge-cost-cents',
@@ -457,8 +463,9 @@ METRICS = [
     # Modelled on code-check-judge-disagreement. Sent on jev-alongside only,
     # once both have judged a reply: 1 when Jev and an LLM judge it stands for
     # differ on whether the reply passes, the LLM judge passing at 0.7 as in
-    # ci_eval.py, 0 when they agree. Not sent when Jev or every such judge
-    # failed.
+    # ci_eval.py, 0 when they agree. Jev passes Coherence on its coherence
+    # question alone; tone is not part of it. Not sent when Jev or every such
+    # judge failed.
     {'metric_key': 'jev-judge-disagreement',
      'metric_name': 'Jev Judge Disagreement',
      'event_key': 'jev-judge-disagreement',
@@ -1588,13 +1595,18 @@ _JEV_ID = 'jev-1.14.0'
 # choice question, whose options LaunchDarkly stores sorted, so their order
 # is kept in criteria_order (Jev leans towards the first). The pass marks are
 # the LLM judges' 0.7, and 0.5 for a probability. accuracy and hallucination
-# stand for the Accuracy judge, answers_question for Relevance, and
-# coherence and tone for Coherence: jev-only replaces those three judges.
+# stand for the Accuracy judge, answers_question for Relevance, and coherence
+# for Coherence: jev-only replaces those three judges and sends Jev's score
+# on each one's metric. tone is asked where the Coherence judge is attached,
+# as a metric of its own. Only the questions for the judges a config has are
+# asked, so Cart Recovery gets accuracy and hallucination only.
 _JEV_JUDGE_SYSTEM = (
-    "You are grading one reply that ToggleWear's assistant, in an online store selling "
-    "LaunchDarkly swag and tech gear, wrote to a shopper. The conversation holds who the shopper "
-    "is, what they asked and, on lines starting \"tool:\" or \"data:\", the catalog, order and "
-    "cart data the reply was written from. That is the only source of truth.")
+    "You are grading one reply that ToggleWear, an online store selling LaunchDarkly swag and "
+    "tech gear, wrote for a shopper: an answer in a chat with them, or a note or reminder written "
+    "for them from a request. The conversation holds who the shopper is, what was asked of the "
+    "reply, as the shopper's own message or as the line starting \"request:\", and, on lines "
+    "starting \"tool:\" or \"data:\", the catalog, order and cart data the reply was written "
+    "from. That is the only source of truth.")
 _JEV_JUDGE_QUESTIONS = {
     'accuracy': {
         'type': 'score',
@@ -1618,8 +1630,9 @@ _JEV_JUDGE_QUESTIONS = {
         'metric_key': '$ld:ai:judge:jev-hallucination-free'},
     'answers_question': {
         'type': 'noul',
-        'instructions': 'Does the reply do what the shopper asked, either by answering it or by saying '
-                        'plainly that it cannot and what to do instead?',
+        'instructions': 'Does the reply do what was asked of it, the shopper\'s question in a chat or '
+                        'the request otherwise, either by doing it or by saying plainly that it cannot '
+                        'and what to do instead?',
         'pass_min': 0.5,
         'metric_key': '$ld:ai:judge:jev-answers-question'},
     'coherence': {
@@ -1971,10 +1984,12 @@ AI_CONFIGS = [
     {'config': {'config_key': 'ai-judge-jev',
                 'config_name': 'Jev Judge',
                 'description': 'Jev, TypeSafe\'s decision model, grades every reply the Accuracy, Relevance '
-                               'and Coherence judges score on five questions in one request: accuracy, '
-                               'hallucination, answers the question, coherence and tone. disabled: the '
-                               'LLM judges only. jev-alongside: both, with jev-judge-disagreement. '
-                               'jev-only: Jev replaces those three judges.',
+                               'and Coherence judges score, in one request with the questions for the '
+                               'judges attached: accuracy and hallucination, answers the question, and '
+                               'coherence and tone. disabled: the LLM judges only. jev-alongside: both, '
+                               'with jev-judge-disagreement. jev-only: Jev replaces those three judges '
+                               'and sends its scores on their metrics, so guarded rollouts watching '
+                               'them read Jev\'s scores.',
                 'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear'],
                 'mode': 'judge',
                 'evaluation_metric_key': '$ld:ai:judge:jev-accuracy',
@@ -1985,7 +2000,7 @@ AI_CONFIGS = [
                               'jev-judge-disagreement says whether they agreed.'),
          _jev_judge_variation('jev-only', 'Jev 1.14, in place of the LLM judges',
                               'Jev grades each reply instead of the Accuracy, Relevance and Coherence '
-                              'judges, which send nothing.',
+                              'judges, and sends its scores on their metrics in their place.',
                               replace_llm_judges=True)],
      'environment': 'production',
      # LaunchDarkly's own disabled variation, which every AI Config has

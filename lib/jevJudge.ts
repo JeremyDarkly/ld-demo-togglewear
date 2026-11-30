@@ -8,7 +8,7 @@ import {
 } from "@launchdarkly/ai-node";
 import type { JudgeResult } from "@/lib/aiServer";
 import { JUDGE_PASSES_AT } from "@/lib/codeChecks";
-import { askJev, isJevConfig, JevError, type ChoiceAnswer, type JevQuestion, type ScoreAnswer } from "@/lib/jev";
+import { askJev, isJevConfig, isUnit, JevError, type ChoiceAnswer, type JevQuestion, type ScoreAnswer } from "@/lib/jev";
 
 // Jev, TypeSafe's decision model, as a judge of the store's replies: one
 // request asks it five questions about a reply, and each answer is a metric
@@ -21,7 +21,9 @@ import { askJev, isJevConfig, JevError, type ChoiceAnswer, type JevQuestion, typ
 //   jev-alongside  Jev and the LLM judges both run, and
 //                  jev-judge-disagreement says whether they agreed.
 //   jev-only       model.custom.replace_llm_judges: Jev runs in place of
-//                  the LLM judges it stands for, which send nothing.
+//                  the LLM judges it stands for, and sends each one's score
+//                  on that judge's own metric, so the guarded rollouts those
+//                  metrics guard keep their data.
 //
 // Jev only judges where the Accuracy, Relevance or Coherence judge is
 // attached, since its questions are about a reply to a shopper; the Order
@@ -42,16 +44,35 @@ export const JEV_JUDGE_KEY = "ai-judge-jev";
 export type JevJudgeMode = "disabled" | "jev-alongside" | "jev-only";
 
 // The LLM judges Jev stands for, each with the questions that cover what it
-// scores: on jev-only these judges are not run, and on jev-alongside Jev
-// passes one when each of its questions passes.
+// scores: on jev-only these judges are not run, and Jev passes one when each
+// of its questions passes, which is what jev-judge-disagreement compares on
+// jev-alongside.
 export const JEV_STANDS_FOR: Record<string, string[]> = {
   "togglewear-accuracy-judge": ["accuracy", "hallucination"],
   "togglewear-relevance-judge": ["answers_question"],
-  "togglewear-coherence-judge": ["coherence", "tone"],
+  "togglewear-coherence-judge": ["coherence"],
 };
 
-// What Jev costs, in US dollars per token, when the variation does not say:
-// the input price on its model config. Jev does not bill its output.
+// Questions asked where a judge is attached that are no part of whether Jev
+// passes it. The Coherence judge's rubric does not score warmth, and the Swag
+// Assistant is told to be brief, so tone is its own metric only.
+const JEV_ALSO_ASKS: Record<string, string[]> = {
+  "togglewear-coherence-judge": ["tone"],
+};
+
+// The questions Jev is asked about a reply with these judges attached: only
+// theirs, so Cart Recovery, which has only the Accuracy judge, gets only
+// Jev's accuracy and hallucination scores.
+export function jevQuestionsFor(judgeKeys: string[]): string[] {
+  return [...new Set(judgeKeys.flatMap((k) => [...(JEV_STANDS_FOR[k] ?? []), ...(JEV_ALSO_ASKS[k] ?? [])]))];
+}
+
+// What Jev costs, in US dollars per token, unless the variation sets
+// model.custom.cost_per_input_token or cost_per_output_token. A fixed
+// default, not read at run time: it is the price on LaunchDarkly's global
+// TypeSafe.jev-1.14.0 model config (costPerInputToken 4.2e-8,
+// costPerOutputToken 0, so output is not billed), as policy_agent's
+// brand_voice_agent.py also prices Jev.
 const DEFAULT_COST_PER_INPUT_TOKEN = 4.2e-8;
 
 type StoredQuestion = {
@@ -139,6 +160,11 @@ export function jevQuestions(config: AiConfigRep): Record<string, JevQuestion> {
   );
 }
 
+// Throws JevError on an answer that is not one to this question: a score
+// that is not one of its levels, a noul outside 0 to 1, or a choice question
+// whose passing option has no probability from 0 to 1. askJev checks these
+// too, bar the last, as it does not know the passing option. Whether it
+// passes is decided on the exact value; only the score sent is rounded.
 export function classify(
   name: string,
   question: StoredQuestion,
@@ -147,35 +173,50 @@ export function classify(
   const passMin = Number(question.pass_min ?? 0.5);
   const round = (n: number) => Math.round(n * 10_000) / 10_000;
   if (question.type === "score") {
-    const levels = Array.isArray(question.criteria) ? question.criteria.length : 0;
-    const score = round(Math.min(Math.max(answer.score! / Math.max(levels - 1, 1), 0), 1));
-    return { question: name, metricKey: question.metric_key, score, passed: score >= passMin, confidence: answer.confidence };
+    const top = Array.isArray(question.criteria) ? question.criteria.length - 1 : 0;
+    const level = answer.score;
+    if (top < 1 || !Number.isInteger(level) || level! < 0 || level! > top) {
+      throw new JevError(`Jev scored ${name} ${level}, which is not a level from 0 to ${top}`);
+    }
+    const value = level! / top;
+    return { question: name, metricKey: question.metric_key, score: round(value), passed: value >= passMin, confidence: answer.confidence };
   }
   if (question.type === "noul") {
-    const score = round(question.invert ? 1 - answer.noul! : answer.noul!);
-    return { question: name, metricKey: question.metric_key, score, passed: score >= passMin };
+    if (!isUnit(answer.noul)) throw new JevError(`Jev's ${name} noul is ${answer.noul}, not a number from 0 to 1`);
+    const value = question.invert ? 1 - answer.noul : answer.noul;
+    return { question: name, metricKey: question.metric_key, score: round(value), passed: value >= passMin };
   }
   const label = answer.choice!;
+  const passLabel = question.pass_label ?? "";
+  const probability = answer.probabilities?.[passLabel];
+  if (!isUnit(probability)) {
+    throw new JevError(`Jev's ${name} answer has no probability from 0 to 1 for ${passLabel || "its passing option"}`);
+  }
   return {
     question: name,
     metricKey: question.metric_key,
-    score: round(Number(answer.probabilities?.[question.pass_label ?? ""] ?? 0)),
-    passed: label === question.pass_label,
+    score: round(probability),
+    passed: label === passLabel,
     label,
     confidence: answer.confidence,
   };
 }
 
-// Asks Jev every question about one reply, in one request. input is what
-// the LLM judges are given as the reply's input: the shopper, the
-// conversation and the tool results. Throws JevError when Jev cannot answer.
+// Asks Jev about one reply, in one request: the questions named in asked
+// (jevQuestionsFor), or every question when asked is not given. input is
+// what the LLM judges are given as the reply's input: the shopper, the
+// conversation or request and the tool results. Throws JevError when Jev
+// cannot answer.
 export async function askJevJudge(
   config: AiConfigRep,
   input: string,
   output: string,
   options?: Parameters<typeof askJev>[3],
+  asked?: string[],
 ): Promise<JevJudgeRun> {
-  const questions = jevQuestions(config);
+  const all = jevQuestions(config);
+  const questions = asked ? Object.fromEntries(Object.entries(all).filter(([name]) => asked.includes(name))) : all;
+  if (!Object.keys(questions).length) throw new JevError(`The ${JEV_JUDGE_KEY} variation asks none of ${asked?.join(", ")}`);
   const stored = storedQuestions(config);
   const response = await askJev(config.model?.name ?? "", { conversation: input, reply: output }, questions, options);
   const custom = customOf(config);
@@ -210,13 +251,27 @@ export function jevDisagreement(run: JevJudgeRun, llm: JudgeResult[]): 0 | 1 | u
 
 type Track = { track: (key: string, context: LDContext, data?: unknown, value?: number) => void };
 
+// Jev's stand-in for an LLM judge it replaces on jev-only: the lowest score
+// of the questions that stand for that judge, so a reply Jev fails on either
+// accuracy question cannot read as a good one. undefined when Jev was not
+// asked one of them.
+export function jevStandIn(run: JevJudgeRun, judgeKey: string): { score: number; passed: boolean } | undefined {
+  const byQuestion = new Map(run.classifications.map((c) => [c.question, c]));
+  const covering = (JEV_STANDS_FOR[judgeKey] ?? []).map((q) => byQuestion.get(q));
+  if (!covering.length || covering.some((c) => !c)) return undefined;
+  return { score: Math.min(...covering.map((c) => c!.score)), passed: covering.every((c) => c!.passed) };
+}
+
 // Sends what one Jev judging recorded. On the ai-judge-jev config's own run:
 // its duration, success or error and tokens, as the AI SDK sends them for
 // the LLM judges, and jev-judge-error, jev-judge-cost-cents and, on
 // jev-alongside, jev-judge-disagreement. On the reply's run, as the LLM
 // judges' scores are: each classification under its own metric key, with
-// ai-judge-jev as the judge. Returns the classifications as judge results,
-// for the trace. A failed send is only logged.
+// ai-judge-jev as the judge, and on jev-only each replaced judge's stand-in
+// score (jevStandIn) under that judge's metric key, such as
+// $ld:ai:judge:accuracy, which the Personal Stylist's guarded rollout
+// watches. Returns those as judge results, for the trace. A failed send is
+// only logged.
 export function sendJevJudge(
   client: Track,
   context: LDContext,
@@ -224,6 +279,7 @@ export function sendJevJudge(
   replyTrackData: TrackData,
   outcome: { run?: JevJudgeRun; durationMs: number },
   llm: JudgeResult[],
+  replaced: { configKey: string; evaluationMetricKey?: string }[] = [],
 ): JudgeResult[] {
   const send = (key: string, data: unknown, value: number) => {
     try {
@@ -259,6 +315,17 @@ export function sendJevJudge(
         `${run.model}: ${c.question} ${c.passed ? "passed" : "failed"}` +
         (c.label ? `, chose ${c.label}` : "") +
         (c.confidence !== undefined ? `, confidence ${c.confidence.toFixed(2)}` : ""),
+    });
+  }
+  for (const task of jev.mode === "jev-only" ? replaced : []) {
+    const standIn = jevStandIn(run, task.configKey);
+    if (!standIn || !task.evaluationMetricKey) continue;
+    send(task.evaluationMetricKey, { ...replyTrackData, judgeConfigKey: JEV_JUDGE_KEY }, standIn.score);
+    results.push({
+      judgeConfigKey: JEV_JUDGE_KEY,
+      metricKey: task.evaluationMetricKey,
+      score: standIn.score,
+      reasoning: `${run.model}, in place of ${task.configKey}: ${JEV_STANDS_FOR[task.configKey].join(" and ")} ${standIn.passed ? "passed" : "failed"}`,
     });
   }
   return results;

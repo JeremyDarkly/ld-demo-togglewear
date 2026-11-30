@@ -18,7 +18,7 @@ import type { AIMessage } from "@langchain/core/messages";
 // ship without it and every model build would fail in production. Importing
 // it here is what tells the build to bring it, and its AWS SDK, along.
 import "@langchain/aws";
-import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, sendJevJudge } from "@/lib/jevJudge";
+import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";
 
@@ -197,8 +197,10 @@ let judgeHandlers: ProviderHandler[] | null = null;
 //
 // Where the Accuracy, Relevance or Coherence judge is attached, the
 // ai-judge-jev config decides whether Jev judges the reply too, or instead
-// of those three (lib/jevJudge.ts). Jev is asked while the LLM judges run,
-// and failing is reported through onError like them.
+// of those three (lib/jevJudge.ts), asking only the questions for the ones
+// attached. Jev is asked while the LLM judges run, and failing is reported
+// through onError like them. On jev-only, Jev's stand-in scores go on the
+// judges' own metrics.
 export async function judge(
   tasks: JudgeTask[] | undefined,
   context: LDContext,
@@ -209,10 +211,12 @@ export async function judge(
   judgeHandlers ??= [createLangChainMessagesHandler()];
   const handlers = judgeHandlers;
   const jev = tasks?.some((t) => t.configKey in JEV_STANDS_FOR) ? await jevJudgeFor(context) : null;
-  const llmTasks = (tasks ?? []).filter((t) => jev?.mode !== "jev-only" || !(t.configKey in JEV_STANDS_FOR));
+  const replaced = (tasks ?? []).filter((t) => jev?.mode === "jev-only" && t.configKey in JEV_STANDS_FOR);
+  const llmTasks = (tasks ?? []).filter((t) => !replaced.includes(t));
+  const asked = jevQuestionsFor((tasks ?? []).map((t) => t.configKey));
   const started = Date.now();
   const jevAsked = jev
-    ? askJevJudge(jev.config, input, output).then(
+    ? askJevJudge(jev.config, input, output, undefined, asked).then(
         (run) => ({ run, durationMs: Date.now() - started }),
         (err) => {
           onError(err);
@@ -256,7 +260,7 @@ export async function judge(
   if (!jev || !jevAsked) return llm;
   // The reply's track data, which every task carries, for Jev's scores.
   const replyTrackData = tasks![0].parentTrackData;
-  return llm.concat(sendJevJudge(getClient(), context, jev, replyTrackData, await jevAsked, llm));
+  return llm.concat(sendJevJudge(getClient(), context, jev, replyTrackData, await jevAsked, llm, replaced));
 }
 
 // The shopper as a "data:" line, for the judges: the prompt is told their

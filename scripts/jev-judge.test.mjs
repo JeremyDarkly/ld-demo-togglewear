@@ -16,7 +16,9 @@ import { test } from "node:test";
 
 const { initClient } = await import("@launchdarkly/ai-node");
 const { askJev, JevError } = await import("../lib/jev.ts");
-const { askJevJudge, jevJudgeMode, jevQuestions, jevDisagreement, JEV_JUDGE_KEY } = await import("../lib/jevJudge.ts");
+const { askJevJudge, classify, jevJudgeMode, jevQuestions, jevQuestionsFor, jevDisagreement, JEV_JUDGE_KEY } = await import(
+  "../lib/jevJudge.ts"
+);
 const { judge } = await import("../lib/aiServer.ts");
 
 // The jev-alongside variation as the SDK hands it over: model.custom as
@@ -140,6 +142,40 @@ test("a noul answer needs only its noul, between 0 and 1", async () => {
   );
 });
 
+test("a score must be one of its levels, and a choice one of its criteria", async () => {
+  const ask = (questions, answer) =>
+    askJev("jev-1.14.0", {}, questions, scripted({ model: "m", answers: { q: answer }, usage: { input_tokens: 1 } }).options);
+  const score = { q: { type: "score", instructions: "?", criteria: ["a", "b", "c"] } };
+  for (const level of [3, -1, 1.5]) {
+    await assert.rejects(ask(score, { score: level, confidence: 0.5, probabilities: {} }), JevError);
+  }
+  assert.equal((await ask(score, { score: 2, confidence: 0.5, probabilities: {} })).answers.q.score, 2);
+  const choice = { q: { type: "choice", instructions: "?", criteria: { yes: "Yes.", no: "No." } } };
+  await assert.rejects(ask(choice, { choice: "maybe", confidence: 0.5, probabilities: {} }), JevError);
+});
+
+test("classify rejects what it cannot score, and passes on the exact value, not the rounded one", () => {
+  assert.throws(() => classify("accuracy", QUESTIONS.accuracy, { score: 3, confidence: 0.9, probabilities: {} }), JevError);
+  assert.throws(() => classify("tone", QUESTIONS.tone, { choice: "warm_friendly", confidence: 0.7, probabilities: {} }), JevError);
+  assert.throws(
+    () => classify("tone", QUESTIONS.tone, { choice: "warm_friendly", confidence: 0.7, probabilities: { warm_friendly: 2 } }),
+    JevError,
+  );
+  const near = classify("answers_question", QUESTIONS.answers_question, { noul: 0.49996 });
+  assert.deepEqual([near.score, near.passed], [0.5, false]);
+  const inverted = classify("hallucination", QUESTIONS.hallucination, { noul: 0.50004 });
+  assert.deepEqual([inverted.score, inverted.passed], [0.5, false]);
+});
+
+test("only the questions for the attached judges are asked", async () => {
+  assert.deepEqual(jevQuestionsFor(["togglewear-accuracy-judge"]), ["accuracy", "hallucination"]);
+  assert.deepEqual(jevQuestionsFor(["togglewear-coherence-judge"]), ["coherence", "tone"]);
+  const { calls, options } = scripted(GOOD);
+  const run = await askJevJudge(variation(), "request: a note", "A note.", options, ["accuracy", "hallucination"]);
+  assert.deepEqual(Object.keys(calls[0].questions), ["accuracy", "hallucination"]);
+  assert.deepEqual(run.classifications.map((c) => c.question), ["accuracy", "hallucination"]);
+});
+
 test("Jev disagrees with a judge when one passes the reply and the other does not", () => {
   const run = { classifications: [
     { question: "accuracy", score: 1, passed: true },
@@ -153,6 +189,12 @@ test("Jev disagrees with a judge when one passes the reply and the other does no
   assert.equal(jevDisagreement(run, [accuracy(0.3)]), 1);
   assert.equal(jevDisagreement(run, [accuracy(0.9), coherence(0.9)]), 1);
   assert.equal(jevDisagreement(run, [accuracy(0.9), coherence(0.4)]), 0);
+  // Tone is no part of Coherence: a flat reply that is clear still agrees.
+  const flat = { classifications: [
+    { question: "coherence", score: 1, passed: true },
+    { question: "tone", score: 0.2, passed: false },
+  ] };
+  assert.equal(jevDisagreement(flat, [coherence(0.9)]), 0);
   // Nothing to compare: no judge it stands for scored.
   assert.equal(jevDisagreement(run, [{ judgeConfigKey: "togglewear-decision-policy-judge", score: 0.1 }]), undefined);
 });
@@ -224,7 +266,8 @@ test("jev-alongside: both judge, Jev's scores land on the reply's run, and agree
   assert.equal(calls.length, 1);
   assert.deepEqual(value("$ld:ai:judge:accuracy"), [0.9]);
   const jevScores = sent.filter((s) => s.key.startsWith("$ld:ai:judge:jev-"));
-  assert.equal(jevScores.length, 5);
+  // Only the Accuracy judge is attached, so only its two questions.
+  assert.deepEqual(jevScores.map((s) => s.key), ["$ld:ai:judge:jev-accuracy", "$ld:ai:judge:jev-hallucination-free"]);
   for (const s of jevScores) {
     assert.equal(s.data.runId, "reply-run");
     assert.equal(s.data.configKey, "swag-assistant");
@@ -237,14 +280,28 @@ test("jev-alongside: both judge, Jev's scores land on the reply's run, and agree
   assert.equal(jevRun.configKey, JEV_JUDGE_KEY);
   assert.equal(jevRun.variationKey, "jev-alongside");
   assert.deepEqual(value("$ld:ai:tokens:input").at(-1), 1000);
-  assert.equal(results.filter((r) => r.judgeConfigKey === JEV_JUDGE_KEY).length, 5);
+  assert.equal(results.filter((r) => r.judgeConfigKey === JEV_JUDGE_KEY).length, 2);
 });
 
-test("jev-only: the LLM judge it stands for does not run", async () => {
-  const { results, value, sent } = await judged(variation({ replace_llm_judges: true }));
-  assert.deepEqual(value("$ld:ai:judge:accuracy"), []);
+test("jev-only: the LLM judges it stands for do not run, and Jev's scores go on their metrics", async () => {
+  const task = (configKey, metric) => ({ ...accuracyTask, configKey, evaluationMetricKey: metric });
+  const tasks = [
+    accuracyTask,
+    task("togglewear-relevance-judge", "$ld:ai:judge:relevance"),
+    task("togglewear-coherence-judge", "$ld:ai:judge:coherence"),
+  ];
+  const { results, value, sent, calls } = await judged(variation({ replace_llm_judges: true }), GOOD, tasks);
+  assert.deepEqual(Object.keys(calls[0].questions), ["accuracy", "hallucination", "answers_question", "coherence", "tone"]);
   assert.ok(!sent.some((s) => s.key === "judge-parse-error"));
   assert.deepEqual(value("jev-judge-disagreement"), []);
+  // The lowest of the questions that stand for each: accuracy 1 and
+  // hallucination-free 0.9; answers_question 0.8; coherence 0.5.
+  assert.deepEqual(value("$ld:ai:judge:accuracy"), [0.9]);
+  assert.deepEqual(value("$ld:ai:judge:relevance"), [0.8]);
+  assert.deepEqual(value("$ld:ai:judge:coherence"), [0.5]);
+  const standIn = sent.find((s) => s.key === "$ld:ai:judge:accuracy").data;
+  assert.equal(standIn.runId, "reply-run");
+  assert.equal(standIn.judgeConfigKey, JEV_JUDGE_KEY);
   assert.deepEqual([...new Set(results.map((r) => r.judgeConfigKey))], [JEV_JUDGE_KEY]);
 });
 

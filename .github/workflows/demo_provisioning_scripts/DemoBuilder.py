@@ -306,11 +306,19 @@ class DemoBuilder:
                 self.ldproject.update_ai_config_targeting_add_rule(
                     key, env, self.ldproject.get_ai_config_variation_id(key, variation_key), clauses
                 )
-            self.ldproject.update_ai_config_targeting(key, env, self.ai_config_fallthrough_id(key, spec["fallthrough"]))
-            # An AI Config is a flag underneath, and the flag toggle is what
-            # switches it on: LDPlatform.toggle_ai_config sends an instruction
-            # the AI Config targeting API no longer accepts.
-            self.ldproject.toggle_flag(key, "on", env)
+            fallthrough_id = self.ai_config_fallthrough_id(key, spec["fallthrough"])
+            if fallthrough_id is None:
+                # LaunchDarkly rejects a null variationId, and serving whatever
+                # the default rule holds could turn on a variation meant for
+                # targeted shoppers only. Left off, the config serves its off
+                # variation, which is disabled.
+                print(f"  {key}: default rule not set, so the config is left off")
+            else:
+                self.ldproject.update_ai_config_targeting(key, env, fallthrough_id)
+                # An AI Config is a flag underneath, and the flag toggle is what
+                # switches it on: LDPlatform.toggle_ai_config sends an instruction
+                # the AI Config targeting API no longer accepts.
+                self.ldproject.toggle_flag(key, "on", env)
             # AI Configs are created without the project's default client-side
             # availability, so the browser cannot see one until it is asked for.
             if spec.get("client_side"):
