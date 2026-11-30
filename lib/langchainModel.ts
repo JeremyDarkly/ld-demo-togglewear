@@ -35,10 +35,32 @@ export async function langChainModel(config: AiConfigRep): Promise<BaseChatModel
   })) as unknown as BaseChatModel;
 }
 
+// A response's token counts. Reasoning tokens are billed as output, and
+// many providers already count them in output_tokens (OpenAI's reasoning
+// models do), so total is input plus output.
+// One that reports them outside output_tokens leaves a gap between its
+// total_tokens and input plus output; reasoning counts as output only up to
+// that gap, so it is never counted twice. total stays the provider's.
 export function usageOf(response: AIMessage): TokenUsage | undefined {
   const usage = response?.usage_metadata;
   if (!usage) return undefined;
-  return { total: usage.total_tokens, input: usage.input_tokens, output: usage.output_tokens };
+  const reasoning = usage.output_token_details?.reasoning ?? 0;
+  const uncounted = usage.total_tokens - usage.input_tokens - usage.output_tokens;
+  const output = usage.output_tokens + (reasoning > 0 && uncounted > 0 ? Math.min(reasoning, uncounted) : 0);
+  return { total: usage.total_tokens, input: usage.input_tokens, output };
+}
+
+// Why a content filter withheld a response, or undefined when none did.
+// Bedrock's Converse API gives its stop reason as stopReason:
+// content_filtered for the model's own filter and guardrail_intervened for a
+// guardrail. OpenAI and Azure, and LangChain's streamed Bedrock chunks, give
+// finish_reason content_filter.
+const FILTERED_STOP_REASONS = new Set(["content_filtered", "guardrail_intervened", "content_filter"]);
+
+export function contentFilterOf(response: AIMessage): string | undefined {
+  const metadata = (response?.response_metadata ?? {}) as Record<string, unknown>;
+  const reason = metadata.stopReason ?? metadata.finish_reason;
+  return typeof reason === "string" && FILTERED_STOP_REASONS.has(reason) ? reason : undefined;
 }
 
 type ToolDefinition = { name: string; description?: string; parameters?: Record<string, unknown> };
