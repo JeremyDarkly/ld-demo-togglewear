@@ -306,9 +306,7 @@ class DemoBuilder:
                 self.ldproject.update_ai_config_targeting_add_rule(
                     key, env, self.ldproject.get_ai_config_variation_id(key, variation_key), clauses
                 )
-            self.ldproject.update_ai_config_targeting(
-                key, env, self.ldproject.get_ai_config_variation_id(key, spec["fallthrough"])
-            )
+            self.ldproject.update_ai_config_targeting(key, env, self.ai_config_fallthrough_id(key, spec["fallthrough"]))
             # An AI Config is a flag underneath, and the flag toggle is what
             # switches it on: LDPlatform.toggle_ai_config sends an instruction
             # the AI Config targeting API no longer accepts.
@@ -331,6 +329,19 @@ class DemoBuilder:
                 )
         print("Done")
         self.ai_config_created = True
+
+    # The variation an AI Config's default rule serves. "disabled" is the one
+    # LaunchDarkly gives every AI Config, which is not among the variations
+    # created here and has no key of its own, so it is found by name on the
+    # flag underneath.
+    def ai_config_fallthrough_id(self, key, variation_key):
+        if variation_key != "disabled":
+            return self.ldproject.get_ai_config_variation_id(key, variation_key)
+        for variation in self.ldproject.get_flag_variation_details(key, segment=True):
+            if variation["name"].lower() == "disabled":
+                return variation["id"]
+        print(f"  {key} has no disabled variation")
+        return None
 
     def create_agent_graphs(self):
         if not self.ai_config_created:

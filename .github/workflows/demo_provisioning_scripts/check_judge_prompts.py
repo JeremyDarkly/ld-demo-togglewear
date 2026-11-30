@@ -24,6 +24,10 @@ def main():
     missing = []
     for spec in judges:
         for variation in spec["variations"]:
+            # Jev (ai-judge-jev) is asked by the store itself, from questions
+            # in model.custom (lib/jevJudge.ts), so it has no prompt to check.
+            if variation.get("ai_model_config_key", "").startswith("TypeSafe."):
+                continue
             checked += 1
             prompt = "".join(m.get("content", "") for m in variation.get("messages", []))
             if PLACEHOLDER not in prompt:
