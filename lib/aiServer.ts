@@ -12,6 +12,7 @@ import {
   type TrackData,
 } from "@launchdarkly/ai-node";
 import { createLangChainMessagesHandler } from "@launchdarkly/ai-langchain-messages";
+import { ROOT_CONTEXT, context as otelContext } from "@opentelemetry/api";
 import type { AIMessage } from "@langchain/core/messages";
 // LangChain loads its Bedrock model with import() on a package name held in
 // a variable, which the build cannot follow, so the standalone server would
@@ -233,12 +234,31 @@ let judgeHandlers: ProviderHandler[] | null = null;
 // attached. Jev is asked while the LLM judges run, and failing is reported
 // through onError like them. On jev-only, Jev's stand-in scores go on the
 // judges' own metrics.
-export async function judge(
+//
+// The judges run outside the route's trace. The SDK's handler records each
+// judge as an invoke_agent span of its own, handed the reply as its input
+// and answering with its score, under whatever span is active. Inside the
+// route's trace, saving the conversation to a dataset takes one of those in
+// place of the agent's (it ignores the span asked for, and takes the judge
+// that finished last), so the row's input is the reply and its expected
+// output a judge's score. Each judge is its own trace instead, and the scores
+// stay on the agent's span as evaluation events (scored, lib/llmTrace.ts).
+export function judge(
   tasks: JudgeTask[] | undefined,
   context: LDContext,
   input: string,
   output: string,
   onError: (err: unknown) => void = () => {},
+): Promise<JudgeResult[]> {
+  return otelContext.with(ROOT_CONTEXT, () => judgeReply(tasks, context, input, output, onError));
+}
+
+async function judgeReply(
+  tasks: JudgeTask[] | undefined,
+  context: LDContext,
+  input: string,
+  output: string,
+  onError: (err: unknown) => void,
 ): Promise<JudgeResult[]> {
   judgeHandlers ??= [createLangChainMessagesHandler()];
   const handlers = judgeHandlers;

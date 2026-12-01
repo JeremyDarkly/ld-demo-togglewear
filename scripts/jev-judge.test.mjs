@@ -321,3 +321,41 @@ test("Jev does not judge where none of the judges it stands for is attached", as
   assert.equal(calls.length, 0);
   assert.deepEqual(value("$ld:ai:judge:decision-policy"), [0.9]);
 });
+
+// ---- Outside the reply's trace ----
+
+// The SDK's judge handler records an invoke_agent span under whatever span is
+// active. Under the route's, saving the conversation to a dataset takes a
+// judge's span for the agent's, so judge() runs them with none active. A
+// context manager on AsyncLocalStorage, as the observability plugin
+// registers, so the route's span really is active around judge().
+const { AsyncLocalStorage } = await import("node:async_hooks");
+const otel = await import("@opentelemetry/api");
+const storage = new AsyncLocalStorage();
+otel.context.setGlobalContextManager({
+  active: () => storage.getStore() ?? otel.ROOT_CONTEXT,
+  with: (ctx, fn, thisArg, ...args) => storage.run(ctx, () => fn.apply(thisArg, args)),
+  bind: (_ctx, target) => target,
+  enable() { return this; },
+  disable() { return this; },
+});
+
+test("the judges run outside the reply's trace", async () => {
+  const routeSpan = otel.trace.wrapSpanContext({
+    traceId: "8e31db8153baea001f656726a9e4d04f",
+    spanId: "11f3c9711669b5f0",
+    traceFlags: otel.TraceFlags.SAMPLED,
+  });
+  globalThis.judgeParentSpan = undefined;
+  const { results, activeAfter } = await otel.context.with(
+    otel.trace.setSpan(otel.context.active(), routeSpan),
+    async () => {
+      const { results } = await judged(undefined);
+      return { results, activeAfter: otel.trace.getSpan(otel.context.active()) };
+    },
+  );
+  assert.deepEqual(results.map((r) => r.score), [0.9]);
+  assert.equal(globalThis.judgeParentSpan, null);
+  // The route's own context is left as it was.
+  assert.equal(activeAfter, routeSpan);
+});
