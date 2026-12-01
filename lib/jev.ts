@@ -14,6 +14,9 @@ import { decisionFor, type FraudDecision } from "@/lib/fraudAgent";
 // model.custom.choice_confidence_min the answer is not used, and the
 // decision falls back to the one the points call for, which is the rule in
 // lib/fraudAgent.ts that the LLM variations are told to apply.
+//
+// Jev is also a judge, ai-judge-jev, which asks it score and noul questions
+// besides choice ones (lib/jevJudge.ts).
 
 const API_URL = process.env.TYPESAFE_API_URL ?? "https://api.typesafe.ai/v1/systemone";
 
@@ -48,13 +51,22 @@ export function isJevConfig(config: JevVariation) {
   return (config.provider?.name ?? "").toLowerCase() === "typesafe";
 }
 
-type ChoiceQuestion = { type: "choice"; instructions: string; criteria: Record<string, string> };
+// The three kinds of question Jev answers. A choice question picks one of
+// its criteria; a score question picks a level, its criteria being the
+// levels from worst to best; a noul question answers with one probability
+// that the instructions hold, and nothing else.
+export type JevQuestion =
+  | { type: "choice"; instructions: string; criteria: Record<string, string> }
+  | { type: "score"; instructions: string; criteria: string[] }
+  | { type: "noul"; instructions: string };
 
-type ChoiceAnswer = { choice: string; confidence: number; probabilities: Record<string, number> };
+export type ChoiceAnswer = { choice: string; confidence: number; probabilities: Record<string, number> };
+export type ScoreAnswer = { score: number; confidence: number; probabilities: Record<string, number> };
+export type NoulAnswer = { noul: number };
 
 type JevResponse = {
   model: string;
-  answers: Record<string, ChoiceAnswer>;
+  answers: Record<string, Partial<ChoiceAnswer & ScoreAnswer & NoulAnswer>>;
   usage: { input_tokens: number; output_tokens?: number };
 };
 
@@ -62,13 +74,22 @@ const need = (ok: boolean, field: string) => {
   if (!ok) throw new JevError(`Jev's answer has no ${field}`);
 };
 
+// A probability or a confidence outside 0 to 1 is no answer either: it would
+// pass any threshold, or none.
+export const isUnit = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+
 // Asks Jev questions about state. Retries once on a timeout or a 5xx, and
 // throws JevError on anything else that is not an answer to every question,
-// including a confidence that is not a number from 0 to 1.
+// including a confidence or a noul that is not a number from 0 to 1, a choice
+// that is not one of the question's criteria, and a score that is not one of
+// its levels, a whole number from 0 to levels - 1. A noul answer has only its
+// noul; the others have a confidence and probabilities, and a choice or a
+// score besides.
 export async function askJev(
   model: string,
   state: Record<string, unknown>,
-  questions: Record<string, ChoiceQuestion>,
+  questions: Record<string, JevQuestion>,
   { apiKey = process.env.TYPESAFE_API_KEY, fetchImpl = fetch } = {},
 ): Promise<JevResponse> {
   if (!apiKey) throw new JevError("TYPESAFE_API_KEY is not set");
@@ -111,17 +132,23 @@ export async function askJev(
   }
   need(typeof body?.model === "string", "model");
   need(typeof body.usage?.input_tokens === "number", "usage.input_tokens");
-  for (const name of Object.keys(questions)) {
+  for (const [name, question] of Object.entries(questions)) {
     const answer = body.answers?.[name];
-    need(typeof answer?.choice === "string", `answers.${name}.choice`);
-    // A confidence outside 0 to 1 is no answer either: it would pass any
-    // threshold, or none.
-    const { confidence } = answer;
-    need(
-      typeof confidence === "number" && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1,
-      `answers.${name}.confidence between 0 and 1`,
-    );
-    need(answer.probabilities !== null && typeof answer.probabilities === "object", `answers.${name}.probabilities`);
+    if (question.type === "noul") {
+      need(isUnit(answer?.noul), `answers.${name}.noul between 0 and 1`);
+      continue;
+    }
+    if (question.type === "choice") {
+      need(typeof answer?.choice === "string" && answer.choice in question.criteria, `answers.${name}.choice among its criteria`);
+    } else {
+      const top = question.criteria.length - 1;
+      need(
+        Number.isInteger(answer?.score) && answer!.score! >= 0 && answer!.score! <= top,
+        `answers.${name}.score, a whole number from 0 to ${top}`,
+      );
+    }
+    need(isUnit(answer?.confidence), `answers.${name}.confidence between 0 and 1`);
+    need(answer?.probabilities !== null && typeof answer?.probabilities === "object", `answers.${name}.probabilities`);
   }
   return body;
 }
@@ -164,7 +191,7 @@ export async function jevDecision(
     { decision: { type: "choice", instructions: config.instructions ?? "", criteria: ordered } },
     options,
   );
-  const answer = response.answers.decision;
+  const answer = response.answers.decision as ChoiceAnswer;
   if (!DECISIONS.includes(answer.choice as FraudDecision)) {
     throw new JevError(`Jev chose ${answer.choice}, which is not a decision`);
   }

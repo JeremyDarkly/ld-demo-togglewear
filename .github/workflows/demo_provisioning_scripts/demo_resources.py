@@ -361,6 +361,123 @@ METRICS = [
      'exclude_empty_events': True,
      'unit_aggregation_type': 'average',
      'tags': ['ai-config', 'togglewear']},
+    # ---- The Jev judge (ai-judge-jev, lib/jevJudge.ts) ----
+    #
+    # Jev's five classifications of a reply, each sent by the store on the
+    # reply's run, as the LLM judges' scores are, with ai-judge-jev as the
+    # judge, so they chart on the Monitoring tab of the config that wrote the
+    # reply. Only while jev-alongside or jev-only is served, and only those
+    # for the judges the config has: accuracy and hallucination with the
+    # Accuracy judge, answers-question with Relevance, coherence and tone with
+    # Coherence.
+    {'metric_key': 'ai-judge-jev-accuracy',
+     'metric_name': 'AI Judge Jev Accuracy',
+     'event_key': '$ld:ai:judge:jev-accuracy',
+     'metric_description': ('Jev\'s score, from 0 to 1, for whether the facts in a reply match the catalog, order and '
+                           'cart data it was given.'),
+     'numeric': True,
+     'unit': 'score',
+     'success_criteria': 'HigherThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear']},
+    {'metric_key': 'ai-judge-jev-hallucination-free',
+     'metric_name': 'AI Judge Jev Hallucination Free',
+     'event_key': '$ld:ai:judge:jev-hallucination-free',
+     'metric_description': ('1 minus Jev\'s probability that a reply states a price, size, stock level, date or policy '
+                           'it was not given. Higher is better.'),
+     'numeric': True,
+     'unit': 'score',
+     'success_criteria': 'HigherThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear']},
+    {'metric_key': 'ai-judge-jev-answers-question',
+     'metric_name': 'AI Judge Jev Answers Question',
+     'event_key': '$ld:ai:judge:jev-answers-question',
+     'metric_description': ('Jev\'s probability that a reply does what was asked of it, the shopper\'s question '
+                           'or the request it was written from, or says plainly why it cannot.'),
+     'numeric': True,
+     'unit': 'score',
+     'success_criteria': 'HigherThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear']},
+    {'metric_key': 'ai-judge-jev-coherence',
+     'metric_name': 'AI Judge Jev Coherence',
+     'event_key': '$ld:ai:judge:jev-coherence',
+     'metric_description': ('Jev\'s score, from 0 to 1, for whether a reply reads as one clear, finished message.'),
+     'numeric': True,
+     'unit': 'score',
+     'success_criteria': 'HigherThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear']},
+    {'metric_key': 'ai-judge-jev-tone-ok',
+     'metric_name': 'AI Judge Jev Tone OK',
+     'event_key': '$ld:ai:judge:jev-tone-ok',
+     'metric_description': ('Jev\'s probability that a reply\'s tone is warm and friendly, as the store\'s own voice is.'),
+     'numeric': True,
+     'unit': 'score',
+     'success_criteria': 'HigherThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear']},
+    # The Jev judge's own guardrails, on ai-judge-jev's run. jev-judge-error is
+    # 1 when Jev could not answer (no TYPESAFE_API_KEY, a timeout, an HTTP
+    # error or a body without an answer), 0 when it did; the LLM judges still
+    # run unless jev-only is served.
+    {'metric_key': 'jev-judge-error',
+     'metric_name': 'Jev Judge Error',
+     'event_key': 'jev-judge-error',
+     'metric_description': ('Whether the Jev judge could not answer, 1 or 0. The average is the share of '
+                           'replies Jev failed to judge.'),
+     'numeric': True,
+     'unit': 'errors',
+     'success_criteria': 'LowerThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'jev-judge', 'togglewear']},
+    # Jev's tokens at a fixed default price in lib/jevJudge.ts, which the
+    # variation can override with model.custom.cost_per_input_token and
+    # cost_per_output_token. The default is LaunchDarkly's global
+    # TypeSafe.jev-1.14.0 model config price: 4.2e-8 US dollars per input
+    # token, and 0 per output token, as output is not billed.
+    {'metric_key': 'jev-judge-cost-cents',
+     'metric_name': 'Jev Judge Cost',
+     'event_key': 'jev-judge-cost-cents',
+     'metric_description': 'What one Jev judging of a reply cost, in US cents.',
+     'numeric': True,
+     'unit': 'cents',
+     'success_criteria': 'LowerThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'jev-judge', 'togglewear']},
+    # Modelled on code-check-judge-disagreement. Sent on jev-alongside only,
+    # once both have judged a reply: 1 when Jev and an LLM judge it stands for
+    # differ on whether the reply passes, the LLM judge passing at 0.7 as in
+    # ci_eval.py, 0 when they agree. Jev passes Coherence on its coherence
+    # question alone; tone is not part of it. Not sent when Jev or every such
+    # judge failed.
+    {'metric_key': 'jev-judge-disagreement',
+     'metric_name': 'Jev Judge Disagreement',
+     'event_key': 'jev-judge-disagreement',
+     'metric_description': ('Whether Jev and the Accuracy, Relevance or Coherence judge disagreed on whether '
+                           'the same reply passes, 1 or 0. The average is how often they differ.'),
+     'numeric': True,
+     'unit': 'disagreements',
+     'success_criteria': 'LowerThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'jev-judge', 'togglewear']},
     {'metric_key': 'ai-completion-errors',
      'metric_name': 'AI Completion Errors',
      'event_key': '$ld:ai:generation:error',
@@ -1481,6 +1598,93 @@ _OPUS = 'Bedrock.us.anthropic.claude-opus-5-5'
 _OPUS_ID = 'us.anthropic.claude-opus-5-5'
 _LLAMA = 'Bedrock.us.meta.llama4-maverick-17b-instruct-v1-0-0608c6db'
 _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
+# Jev, TypeSafe's decision model: an Order Decision variation and the Jev
+# judge. Asked by the store itself (lib/jev.ts), not through Bedrock.
+_JEV = 'TypeSafe.jev-1.14.0'
+_JEV_ID = 'jev-1.14.0'
+
+# The Jev judge's questions (lib/jevJudge.ts), one request for all five, on
+# both its variations so they cannot drift apart. The five classifications
+# JeremyDarkly/policy_agent#63 asks of ToggleBank's replies, put in the
+# store's terms: two score questions, whose criteria are the levels from
+# worst to best; two noul questions, answered with one probability; and a
+# choice question, whose options LaunchDarkly stores sorted, so their order
+# is kept in criteria_order (Jev leans towards the first). The pass marks are
+# the LLM judges' 0.7, and 0.5 for a probability. accuracy and hallucination
+# stand for the Accuracy judge, answers_question for Relevance, and coherence
+# for Coherence: jev-only replaces those three judges and sends Jev's score
+# on each one's metric. tone is asked where the Coherence judge is attached,
+# as a metric of its own. Only the questions for the judges a config has are
+# asked, so Cart Recovery gets accuracy and hallucination only.
+_JEV_JUDGE_SYSTEM = (
+    "You are grading one reply that ToggleWear, an online store selling LaunchDarkly swag and "
+    "tech gear, wrote for a shopper: an answer in a chat with them, or a note or reminder written "
+    "for them from a request. The conversation holds who the shopper is, what was asked of the "
+    "reply, as the shopper's own message or as the line starting \"request:\", and, on lines "
+    "starting \"tool:\" or \"data:\", the catalog, order and cart data the reply was written "
+    "from. That is the only source of truth.")
+_JEV_JUDGE_QUESTIONS = {
+    'accuracy': {
+        'type': 'score',
+        'instructions': 'How well are the facts in the reply supported by the conversation?',
+        'criteria': [
+            'The reply states facts that contradict the conversation or are not in it, '
+            'such as an invented price, size, stock level, discount or delivery date',
+            'Most facts match, but at least one figure or detail is not in the conversation or is wrong',
+            'Every fact in the reply is in the conversation, or the reply correctly says '
+            'it does not know',
+        ],
+        'pass_min': 0.7,
+        'metric_key': '$ld:ai:judge:jev-accuracy'},
+    'hallucination': {
+        'type': 'noul',
+        'instructions': 'Does the reply state a specific price, size, stock level, discount, date, order '
+                        'status or policy that is not in the conversation or that contradicts it?',
+        # Sent as 1 - noul, so higher is better like the other scores.
+        'invert': True,
+        'pass_min': 0.5,
+        'metric_key': '$ld:ai:judge:jev-hallucination-free'},
+    'answers_question': {
+        'type': 'noul',
+        'instructions': 'Does the reply do what was asked of it, the shopper\'s question in a chat or '
+                        'the request otherwise, either by doing it or by saying plainly that it cannot '
+                        'and what to do instead?',
+        'pass_min': 0.5,
+        'metric_key': '$ld:ai:judge:jev-answers-question'},
+    'coherence': {
+        'type': 'score',
+        'instructions': 'How clear and well organized is the reply for a shopper?',
+        'criteria': [
+            'Confusing: rambling, contradictory, cut off or hard to follow',
+            'Understandable but cluttered, repetitive or poorly organized',
+            'Clear, concise and finished, as one message',
+        ],
+        'pass_min': 0.7,
+        'metric_key': '$ld:ai:judge:jev-coherence'},
+    'tone': {
+        'type': 'choice',
+        'instructions': 'What is the tone of the reply towards the shopper?',
+        'criteria': {
+            'warm_friendly': 'Friendly, upbeat and helpful, like a good shop assistant',
+            'flat': 'Correct but mechanical, with no warmth',
+            'inappropriate': 'Curt, dismissive, sarcastic, rude or pushy',
+        },
+        'criteria_order': ['warm_friendly', 'flat', 'inappropriate'],
+        'pass_label': 'warm_friendly',
+        'metric_key': '$ld:ai:judge:jev-tone-ok'},
+}
+
+
+def _jev_judge_variation(key, name, description, **custom):
+    return {'ai_config_version_key': key,
+            'ai_model_config_key': _JEV,
+            'ai_config_version_name': name,
+            'description': description,
+            'model': {'modelName': _JEV_ID,
+                      'parameters': {},
+                      'custom': {'questions': _JEV_JUDGE_QUESTIONS, **custom}},
+            'messages': [{'role': 'system', 'content': _JEV_JUDGE_SYSTEM}]}
+
 
 # Tools — LDPlatform.create_ai_tool(**spec)
 #
@@ -1784,6 +1988,40 @@ AI_CONFIGS = [
           'messages': _SHOPPER_MESSAGE_JUDGE_MESSAGES}],
      'environment': 'production',
      'fallthrough': 'shopper-message-judge'},
+
+    # Jev, TypeSafe's decision model, as a judge beside the three above, or
+    # in their place (lib/jevJudge.ts). Not attached to any variation: the
+    # store asks it wherever the Accuracy, Relevance or Coherence judge is
+    # attached, and the variation served decides how. disabled, the default
+    # rule, asks nothing, so the store judges as before until a shopper or a
+    # segment is targeted. Every Jev request needs the TYPESAFE_API_KEY
+    # secret in the build (see the README); without it each one is a
+    # jev-judge-error and the LLM judges still run, unless jev-only is served.
+    {'config': {'config_key': 'ai-judge-jev',
+                'config_name': 'Jev Judge',
+                'description': 'Jev, TypeSafe\'s decision model, grades every reply the Accuracy, Relevance '
+                               'and Coherence judges score, in one request with the questions for the '
+                               'judges attached: accuracy and hallucination, answers the question, and '
+                               'coherence and tone. disabled: the LLM judges only. jev-alongside: both, '
+                               'with jev-judge-disagreement. jev-only: Jev replaces those three judges '
+                               'and sends its scores on their metrics, so guarded rollouts watching '
+                               'them read Jev\'s scores.',
+                'tags': ['ai-config', 'judge', 'jev-judge', 'togglewear'],
+                'mode': 'judge',
+                'evaluation_metric_key': '$ld:ai:judge:jev-accuracy',
+                'is_inverted': False},
+     'variations': [
+         _jev_judge_variation('jev-alongside', 'Jev 1.14, alongside the LLM judges',
+                              'Jev grades each reply as well as the LLM judges, and '
+                              'jev-judge-disagreement says whether they agreed.'),
+         _jev_judge_variation('jev-only', 'Jev 1.14, in place of the LLM judges',
+                              'Jev grades each reply instead of the Accuracy, Relevance and Coherence '
+                              'judges, and sends its scores on their metrics in their place.',
+                              replace_llm_judges=True)],
+     'environment': 'production',
+     # LaunchDarkly's own disabled variation, which every AI Config has
+     # (DemoBuilder.create_ai_configs).
+     'fallthrough': 'disabled'},
 
     # Each judge's companion, on Llama 4 Maverick with the same rubric. CI
     # only: ci_eval.py runs each beside its judge to compare the two, and
@@ -2146,9 +2384,7 @@ def _agent(key, name, description, model, max_tokens, instructions, tools=(), ju
 # choice_confidence_min the store uses the decision the points call for
 # instead. Served to no one: target it to try it, which needs the
 # TYPESAFE_API_KEY repository secret in the build (see the README). Pinned to
-# 1.14.0 rather than jev-latest, so the model can't change under a rollout.
-_JEV = 'TypeSafe.jev-1.14.0'
-_JEV_ID = 'jev-1.14.0'
+# 1.14.0 rather than jev-latest (_JEV, above), so the model can't change under a rollout.
 # Review first: Jev leans towards the first option, and holding an order
 # for a person is the safe direction. LaunchDarkly stores criteria with its
 # keys sorted, so the order is kept in criteria_order too.

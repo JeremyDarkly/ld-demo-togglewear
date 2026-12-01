@@ -306,13 +306,19 @@ class DemoBuilder:
                 self.ldproject.update_ai_config_targeting_add_rule(
                     key, env, self.ldproject.get_ai_config_variation_id(key, variation_key), clauses
                 )
-            self.ldproject.update_ai_config_targeting(
-                key, env, self.ldproject.get_ai_config_variation_id(key, spec["fallthrough"])
-            )
-            # An AI Config is a flag underneath, and the flag toggle is what
-            # switches it on: LDPlatform.toggle_ai_config sends an instruction
-            # the AI Config targeting API no longer accepts.
-            self.ldproject.toggle_flag(key, "on", env)
+            fallthrough_id = self.ai_config_fallthrough_id(key, spec["fallthrough"])
+            if fallthrough_id is None:
+                # LaunchDarkly rejects a null variationId, and serving whatever
+                # the default rule holds could turn on a variation meant for
+                # targeted shoppers only. Left off, the config serves its off
+                # variation, which is disabled.
+                print(f"  {key}: default rule not set, so the config is left off")
+            else:
+                self.ldproject.update_ai_config_targeting(key, env, fallthrough_id)
+                # An AI Config is a flag underneath, and the flag toggle is what
+                # switches it on: LDPlatform.toggle_ai_config sends an instruction
+                # the AI Config targeting API no longer accepts.
+                self.ldproject.toggle_flag(key, "on", env)
             # AI Configs are created without the project's default client-side
             # availability, so the browser cannot see one until it is asked for.
             if spec.get("client_side"):
@@ -331,6 +337,19 @@ class DemoBuilder:
                 )
         print("Done")
         self.ai_config_created = True
+
+    # The variation an AI Config's default rule serves. "disabled" is the one
+    # LaunchDarkly gives every AI Config, which is not among the variations
+    # created here and has no key of its own, so it is found by name on the
+    # flag underneath.
+    def ai_config_fallthrough_id(self, key, variation_key):
+        if variation_key != "disabled":
+            return self.ldproject.get_ai_config_variation_id(key, variation_key)
+        for variation in self.ldproject.get_flag_variation_details(key, segment=True):
+            if variation["name"].lower() == "disabled":
+                return variation["id"]
+        print(f"  {key} has no disabled variation")
+        return None
 
     def create_agent_graphs(self):
         if not self.ai_config_created:
