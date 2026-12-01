@@ -8,7 +8,8 @@ import {
 import type { TokenUsage } from "@launchdarkly/ai-node";
 import type { AIMessage } from "@langchain/core/messages";
 import { recordActivity } from "@/lib/activity";
-import { textOf, type JudgeResult } from "@/lib/aiServer";
+import { ContentFiltered, addUsage, textOf, type JudgeResult } from "@/lib/aiServer";
+import { contentFilterOf } from "@/lib/langchainModel";
 import { servedByFor } from "@/lib/swagAssistant";
 
 // The spans that make an agent's run readable as a conversation under
@@ -74,7 +75,9 @@ function replyMessage(response: AIMessage): Message {
 export type AgentRun = {
   // One model call. input is what is new to the model on this call; the
   // earlier turns are already in the conversation. provider is who serves
-  // the model, as OpenTelemetry names it, when it is not Bedrock.
+  // the model, as OpenTelemetry names it, when it is not Bedrock. A
+  // response a content filter withheld is thrown as ContentFiltered, with
+  // the tokens every call in the run has spent so far.
   modelCall: (
     model: string,
     input: string[],
@@ -119,6 +122,9 @@ export function startAgentRun(
   const runContext = trace.setSpan(parentContext, run);
   let endedAt: TimeInput | undefined;
   let closed = false;
+  // Each run is one AI Config run, so this is what a filtered response's
+  // run spent, earlier rounds of a tool loop included.
+  const spent: TokenUsage = { total: 0, input: 0, output: 0 };
   const close = () => {
     if (closed) return;
     closed = true;
@@ -146,6 +152,17 @@ export function startAgentRun(
       const startedAt = Date.now();
       try {
         const { response, usage, output } = await call();
+        addUsage(spent, usage);
+        const filtered = contentFilterOf(response);
+        if (filtered) {
+          if (usage) {
+            span.setAttributes({
+              "gen_ai.usage.input_tokens": usage.input,
+              "gen_ai.usage.output_tokens": usage.output,
+            });
+          }
+          throw new ContentFiltered(filtered, textOf(response), { ...spent });
+        }
         const modelName = servedByFor("", model).model;
         recordActivity({
           kind: "model",

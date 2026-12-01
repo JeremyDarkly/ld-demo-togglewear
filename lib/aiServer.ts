@@ -75,6 +75,21 @@ export class UnusableAnswer extends Error {
   }
 }
 
+// Thrown for a response a content filter withheld (contentFilterOf in
+// lib/langchainModel.ts), by the trace's modelCall (lib/llmTrace.ts), which
+// every model call in the store goes through. An unusable answer like any
+// other, so it is recorded as generation:error with the tokens the run
+// spent; storeHandlers also sends ai-content-filtered for it.
+export class ContentFiltered extends UnusableAnswer {
+  readonly reason: string;
+
+  constructor(reason: string, answer: string, usage?: TokenUsage) {
+    super(`The response was withheld by a content filter (${reason})`, answer, usage);
+    this.name = "ContentFiltered";
+    this.reason = reason;
+  }
+}
+
 // Thrown by a handler when invoke() served a different variation, or
 // version, than the inspectConfig() the route read first, because targeting
 // changed in between. The route built its input, cache key and checks for
@@ -97,7 +112,8 @@ export type Inspected = { variationKey?: string; version?: number };
 // configs and Cart Recovery and the Order Review agents are agent ones.
 // Given the variation the route inspected, it runs only on that one (see
 // ConfigChanged). An unusable answer's tokens are sent here, on the run's
-// track data, the way the SDK sends them for an answer it returns.
+// track data, the way the SDK sends them for an answer it returns, and so is
+// ai-content-filtered for a filtered one.
 export function storeHandlers(run: HandlerFn, inspected?: Inspected | null): ProviderHandler[] {
   const guarded: HandlerFn = async (config, input, toolHandlers, vars, history) => {
     const trackData = runTrackDataOf(vars);
@@ -109,6 +125,9 @@ export function storeHandlers(run: HandlerFn, inspected?: Inspected | null): Pro
     try {
       return await run(config, input, toolHandlers, vars, history);
     } catch (err) {
+      if (err instanceof ContentFiltered) {
+        trackContentFiltered(vars?.ldContext as LDContext, trackData);
+      }
       if (err instanceof UnusableAnswer && err.usage) {
         trackTokens(vars?.ldContext as LDContext, trackData, err.usage);
       }
@@ -125,6 +144,19 @@ function trackTokens(context: LDContext, trackData: TrackData, usage: TokenUsage
     if (usage.output > 0) getClient().track("$ld:ai:tokens:output", context, trackData, usage.output);
   } catch (err) {
     console.warn("$ld:ai:tokens could not be sent:", err);
+  }
+}
+
+// ai-content-filtered, 1 for each run whose response a content filter
+// withheld, on the run's track data so it lands on the variation that wrote
+// it (METRICS in demo_resources.py). A failed send is only logged.
+export const CONTENT_FILTERED_KEY = "ai-content-filtered";
+
+function trackContentFiltered(context: LDContext, trackData: TrackData) {
+  try {
+    getClient().track(CONTENT_FILTERED_KEY, context, trackData, 1);
+  } catch (err) {
+    console.warn(`${CONTENT_FILTERED_KEY} could not be sent:`, err);
   }
 }
 

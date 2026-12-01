@@ -389,6 +389,22 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'togglewear']},
+    # Sent by the store itself (lib/aiServer.ts), 1 for each AI Config run
+    # whose response a content filter withheld (on Bedrock, a stop reason of
+    # content_filtered or guardrail_intervened), on the run's track data. The
+    # run is also recorded as a generation error, with its tokens. A running
+    # total, like ai-completion-errors.
+    {'metric_key': 'ai-content-filtered',
+     'metric_name': 'AI Content Filtered',
+     'event_key': 'ai-content-filtered',
+     'metric_description': 'Replies from an AI Config that a content filter or guardrail '
+                           'withheld, counted per shopper.',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'togglewear']},
     # The code-check-* events are sent by the store while the response-code-checks
     # flag serves true, on the track data of the config that answered, with the
     # check's reasons. 1 when the check failed, 0 when it passed, so each average is
