@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "@langchain/aws": "^1.4.7",
-    "@langchain/core": "^1.2.18",
+    "@langchain/core": "^1.5.1",
+    "@langchain/fireworks": "^0.2.27",
     "@launchdarkly/ai-langchain-messages": "^1.1.0",
     "@launchdarkly/ai-node": "^1.0.1",
     "@launchdarkly/node-server-sdk": "^9.10.14",

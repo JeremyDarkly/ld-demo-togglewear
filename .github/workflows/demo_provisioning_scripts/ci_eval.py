@@ -1,6 +1,7 @@
 """Evaluate the store's AI Configs offline, as demo_resources.py defines them.
 
     python ci_eval.py [--config fraud-decision-agent] [--variation claude-sonnet-4-6] [--quick]
+    python ci_eval.py --config swag-assistant --variation fireworks-glm-flash --dataset swag-assistant
 
 For each entry in CI_EVALS, and each variation its config's targeting serves
 and any in the entry's also, the AI SDK generates an answer for every row of
@@ -12,6 +13,11 @@ model stand-ins to call (swag_tools.py), and the judges see the calls the SDK
 recorded. A variation on a TypeSafe model config is Jev, which is asked
 through the store's own client instead of Bedrock (jev_handler), with
 TYPESAFE_API_KEY; without the key it is skipped, and the summary says so.
+A variation on a Fireworks model config runs on Fireworks (chat_model), with
+FIREWORKS_API_KEY, and is skipped the same way without it. --dataset runs on
+a dataset in LaunchDarkly, by its key, instead of the file in datasets/ that
+DATASETS uploads it from, so rows added there, such as promoted traces, are
+evaluated too.
 The variation's model, parameters and prompt come from
 demo_resources.py rather than from LaunchDarkly, so a commit is evaluated
 before any project has it. The judges come from the project in .env, the demo
@@ -65,7 +71,7 @@ from code_checks import (SIGNAL_POINTS, answer_of, case_note_covers_the_case, de
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import swag_tools
-from demo_resources import (AGENT_CONFIGS, AGENT_OPTIMIZATIONS, AI_CONFIGS, CI_EVALS, JUDGE_COMPANIONS,
+from demo_resources import (AGENT_CONFIGS, AGENT_OPTIMIZATIONS, AI_CONFIGS, CI_EVALS, DATASETS, JUDGE_COMPANIONS,
                             PROMPT_SNIPPETS)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -527,6 +533,32 @@ def bedrock_model(invocation):
         **{BEDROCK_PARAMETERS[k]: v for k, v in parameters.items() if k in BEDROCK_PARAMETERS and v is not None})
 
 
+# A variation on one of LaunchDarkly's Fireworks model configs, such as the
+# Swag Assistant's fireworks-glm-flash, runs on Fireworks with
+# FIREWORKS_API_KEY, as it does in the store (lib/langchainModel.ts). The
+# catalog names the provider "Fireworks AI". Everything else, the judges
+# included, runs on Bedrock. LangChain's Fireworks model takes the same
+# parameter names as its Bedrock one.
+FIREWORKS_PROVIDERS = {"fireworks ai", "fireworks"}
+
+
+def is_fireworks(spec):
+    """Whether demo_resources.py's variation is on a Fireworks model config."""
+    return bool(spec) and spec.get("ai_model_config_key", "").startswith("Fireworks")
+
+
+def chat_model(invocation):
+    """bedrock_model, or Fireworks' model for a variation LaunchDarkly serves from Fireworks."""
+    if ((invocation.get("provider") or {}).get("name") or "").lower() not in FIREWORKS_PROVIDERS:
+        return bedrock_model(invocation)
+    from langchain_fireworks import ChatFireworks
+    model = invocation.get("model") or {}
+    parameters = model.get("parameters") or {}
+    return ChatFireworks(
+        model=model["name"],
+        **{BEDROCK_PARAMETERS[k]: v for k, v in parameters.items() if k in BEDROCK_PARAMETERS and v is not None})
+
+
 def agent_handler(llm):
     """The handler for agent-mode configs, which binds their output_format.
 
@@ -700,6 +732,29 @@ def rows_for(target, quick):
              "variables": r.get("variables", {}), "metadata": r.get("metadata", {})} for r in rows]
 
 
+# --dataset KEY runs on a dataset in LaunchDarkly instead of the file it was
+# uploaded from, such as one a promoted trace has added rows to. It runs the
+# CI_EVALS entries on that file, the one DATASETS uploads under the dataset's
+# name, and the run is linked to the dataset in LaunchDarkly. Its rows come
+# back in the shape rows_for gives, and are read here too so each judge call
+# can be matched to its row.
+
+def ld_dataset(project_key, key):
+    """The LaunchDarkly dataset: its name, its rows in run()'s shape, and the file DATASETS uploads under that name."""
+    meta = ld_get(f"projects/{project_key}/datasets/{key}")
+    rows, offset = [], 0
+    while True:
+        page = ld_get(f"projects/{project_key}/datasets/{key}/rows?mode=all&limit=100&offset={offset}")
+        items = page.get("items") or []
+        rows += [{"input": r["input"], "expectedOutput": r.get("expectedOutput", ""),
+                  "variables": r.get("variables") or {}, "metadata": r.get("metadata") or {}} for r in items]
+        offset += len(items)
+        if not items or offset >= page.get("totalCount", 0):
+            break
+    file = next((d["file"] for d in DATASETS if d["name"] == meta.get("name")), None)
+    return meta.get("name"), rows, file
+
+
 # LaunchDarkly's dataset upload screen showed a file with rows over about
 # 4,096 characters as empty, so a row this long is warned about.
 MAX_ROW_CHARS = 4000
@@ -793,22 +848,29 @@ async def run_target(evals, target, variation_key, args):
     global current
     spec = spec_for(target["config"])
     variation = next(v for v in spec["variations"] if v["ai_config_version_key"] == variation_key)
-    rows = rows_for(target, args.quick)
-    result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
-                    mode="quick" if args.quick else "full", dataset_sha=dataset_sha(target["dataset"]))
+    if args.dataset:
+        rows = args.dataset_rows
+        result = Result(target["config"], variation_key, f"{args.dataset} (LaunchDarkly)", rows=len(rows),
+                        mode="full", dataset_sha=hashlib.sha256(json.dumps(rows, sort_keys=True).encode())
+                        .hexdigest()[:12])
+    else:
+        rows = rows_for(target, args.quick)
+        result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
+                        mode="quick" if args.quick else "full", dataset_sha=dataset_sha(target["dataset"]))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{stamp}"
     tools = swag_tools.eval_tools() if target.get("tools") == "swag-assistant" else []
     result.tools = [t.key for t in tools]
     judges = judges_for(target, spec)
-    print(f"running {target['config']}/{variation_key} on {len(rows)} rows of {target['dataset']}"
+    print(f"running {target['config']}/{variation_key} on {len(rows)} rows of {result.dataset}"
           + (f" with tools {', '.join(result.tools)}" if tools else ""), flush=True)
     current = result
     try:
         thresholds = await judge_thresholds(evals, judges, result)
         run = await evals.run(
             key=result.key,
-            dataset=rows,
+            # A LaunchDarkly dataset by its key, so the run is linked to it.
+            dataset=args.dataset or rows,
             ai_config=AIConfig(key=target["config"], variation=variation_key),
             generation=generation_for(target, variation, args.replace or ()),
             # The SDK picks the handler by the config's mode: agent_handler
@@ -816,9 +878,9 @@ async def run_target(evals, target, variation_key, args):
             # every judge.
             # A Jev variation gets jev_handler in agent_handler's place.
             handlers=[recording_handler(inner, result, rows, JUDGE_VIEWS.get(target["config"]), thresholds)
-                      for inner in (create_langchain_messages_handler(bedrock_model),
+                      for inner in (create_langchain_messages_handler(chat_model),
                                     jev_handler(variation, rows) if is_jev(variation)
-                                    else agent_handler(bedrock_model))],
+                                    else agent_handler(chat_model))],
             # These replace the variation's tools. Without an entry's tools
             # there are none: the store's Order Review agents call theirs
             # before they're handed on, and the other datasets carry what the
@@ -1171,6 +1233,15 @@ async def main(args):
     targets = [t for t in CI_EVALS if not args.config or t["config"] in args.config]
     if not targets:
         sys.exit(f"error: no CI_EVALS entry for {', '.join(args.config)}")
+    args.dataset_rows = None
+    if args.dataset:
+        if args.quick or args.changed:
+            sys.exit("error: --dataset runs every row of the LaunchDarkly dataset, so it takes no --quick or --changed")
+        name, args.dataset_rows, file = ld_dataset(os.environ["LD_PROJECT_KEY"], args.dataset)
+        targets = [t for t in targets if t["dataset"] == file]
+        if not targets:
+            sys.exit(f"error: no CI_EVALS entry runs on {args.dataset!r} ({name}): DATASETS uploads "
+                     + (f"it from {file}" if file else "nothing under that name"))
     # What targeting serves and the entry's also, unless the entry's
     # variations or --variation says otherwise. --variation runs one whether
     # targeting serves it or not.
@@ -1197,7 +1268,9 @@ async def main(args):
                     with open(out, "w", encoding="utf-8") as f:
                         json.dump([] if out == args.json_out else load_baseline(args.baseline) or [], f)
             return 0
-    long_rows = {name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
+    # A LaunchDarkly dataset's rows were checked as LaunchDarkly took them.
+    long_rows = {} if args.dataset else {
+        name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
     warning = long_rows_warning(long_rows)
     if warning:
         print(warning, flush=True)
@@ -1215,6 +1288,12 @@ async def main(args):
                                 mode="quick" if args.quick else "full",
                                 skipped="TYPESAFE_API_KEY is empty, so Jev can't be called. Set the secret "
                                         "in the evals environment to evaluate it.")
+                print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
+            elif is_fireworks(spec) and not os.getenv("FIREWORKS_API_KEY"):
+                result = Result(target["config"], variation, target["dataset"],
+                                mode="quick" if args.quick else "full",
+                                skipped="FIREWORKS_API_KEY is empty, so Fireworks can't be called. Set it "
+                                        "to evaluate this variation.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
             else:
                 result = await run_target(evals, target, variation, args)
@@ -1249,6 +1328,9 @@ if __name__ == "__main__":
     parser.add_argument("--config", action="append", help="only this config; repeat for more")
     parser.add_argument("--variation", help="this variation instead of the ones targeting serves")
     parser.add_argument("--quick", action="store_true", help="only the rows named in quick")
+    parser.add_argument("--dataset", metavar="KEY",
+                        help="a LaunchDarkly dataset's key, such as swag-assistant, in place of the file "
+                             "DATASETS uploads it from")
     parser.add_argument("--replace", nargs=2, action="append", metavar=("OLD", "NEW"),
                         help="replace OLD with NEW in the prompt; repeat for more")
     parser.add_argument("--label", default="local", help="goes in each run's key, such as pr-12")

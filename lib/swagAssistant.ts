@@ -18,10 +18,14 @@ export type ServedBy = { variation: string; model: string };
 // "member-concierge" becomes "Member Concierge", and the Bedrock inference
 // profile "us.anthropic.claude-haiku-4-5-20251001-v1:0" becomes
 // "Claude Haiku 4.5", and "us.meta.llama4-maverick-17b-instruct-v1:0"
-// becomes "Llama 4 Maverick". The flag value only carries the provider's model id,
-// so this is the one place that turns it into something a room can read.
+// becomes "Llama 4 Maverick". Fireworks writes a version's point as a p, so
+// "accounts/fireworks/models/glm-5p3-flash" becomes "GLM 5.3 Flash". The flag
+// value only carries the provider's model id, so this is the one place that
+// turns it into something a room can read.
 export function servedByFor(variationKey: string, modelName: string): ServedBy {
   const words = modelName
+    .replace(/^accounts\/[^/]+\/models\//, "")
+    .replace(/(\d)p(\d)/g, "$1.$2")
     .replace(/^(us|eu|apac|global)\./, "")
     .replace(/^[a-z]+\./, "")
     .replace(/-\d{8}.*$|-v\d.*$|(-\d+)?:\d+$/, "")
@@ -32,8 +36,8 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
     const previous = model[model.length - 1];
     if (/^\d+$/.test(word) && previous && /^\d+(\.\d+)*$/.test(previous)) {
       model[model.length - 1] = `${previous}.${word}`;
-    } else if (/^gpt$/i.test(word)) {
-      model.push("GPT");
+    } else if (/^(gpt|glm)$/i.test(word)) {
+      model.push(word.toUpperCase());
     } else if (/^llama\d+$/i.test(word)) {
       // Meta runs the version into the name: "llama4-maverick-17b-instruct"
       // is Llama 4 Maverick.
@@ -48,7 +52,7 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
   return {
     variation: variationKey
       .split("-")
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .map((w) => (/^(gpt|glm)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
       .join(" "),
     // OpenAI writes its versions hyphenated: GPT-6 Luna, not GPT 6 Luna.
     model: model.join(" ").replace(/\bGPT (\d)/, "GPT-$1"),

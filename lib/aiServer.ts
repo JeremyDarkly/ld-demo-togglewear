@@ -19,6 +19,9 @@ import type { AIMessage } from "@langchain/core/messages";
 // ship without it and every model build would fail in production. Importing
 // it here is what tells the build to bring it, and its AWS SDK, along.
 import "@langchain/aws";
+// The same for Fireworks, which a variation on a Fireworks model config
+// runs on. It reads its key from FIREWORKS_API_KEY.
+import "@langchain/fireworks";
 import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";

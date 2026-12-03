@@ -35,6 +35,9 @@ name: Offline Evals
 #   TYPESAFE_API_KEY     secret    Jev's key, for the Order Decision's
 #                                  jev-choice variation, which is skipped
 #                                  without it
+#   FIREWORKS_API_KEY    secret    Fireworks' key, for the Swag Assistant's
+#                                  fireworks-glm-flash variation, which is
+#                                  skipped without it
 #   LD_PROJECT_KEY       variable  the demo project's key
 #
 # Never LD_EAP_API_KEY or AWS_ACCESS_KEY here: they build and delete
@@ -138,6 +141,9 @@ jobs:
       LD_SDK_KEY: ${{ secrets.LD_SDK_KEY }}
       # Jev's key, from the evals environment. Empty when the secret isn't set.
       TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+      # Fireworks' key, for the Swag Assistant's fireworks-glm-flash. Empty
+      # when the secret isn't set, and that variation is skipped.
+      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
       LD_PROJECT_KEY: ${{ vars.LD_PROJECT_KEY }}
       AWS_REGION: us-east-1
       SCRIPTS: .github/workflows/demo_provisioning_scripts
