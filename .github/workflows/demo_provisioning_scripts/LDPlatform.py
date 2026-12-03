@@ -804,7 +804,7 @@ class LDPlatform:
     # Upload dataset for Playgrounds/Offline Evals
     ##################################################
 
-    def upload_dataset(self, dataset_name, csv_content, filename=None):
+    def upload_dataset(self, dataset_name, csv_content, filename=None, key=None):
         """Upload a CSV or JSONL dataset for Playground offline evaluations.
 
         Two-step flow:
@@ -820,6 +820,8 @@ class LDPlatform:
                 makes it JSONL, one row per line, which unlike CSV can give
                 each row its own variables for the prompt's {{placeholders}}.
             filename: Optional filename (defaults to dataset_name + '.csv').
+            key: The dataset's key, which evals read it by (defaults to the
+                name in lowercase, with dashes).
 
         Returns:
             The dataset ID on success, or None on failure.
@@ -843,7 +845,7 @@ class LDPlatform:
 
         payload = {
             "name": dataset_name,
-            "key": re.sub(r"[^a-z0-9]+", "-", dataset_name.lower()).strip("-"),
+            "key": key or re.sub(r"[^a-z0-9]+", "-", dataset_name.lower()).strip("-"),
             "filename": filename,
             "format": "jsonl" if filename.endswith(".jsonl") else "csv",
             "size_bytes": len(csv_bytes),

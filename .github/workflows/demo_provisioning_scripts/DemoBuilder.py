@@ -380,7 +380,8 @@ class DemoBuilder:
         dataset_ids = {}
         for spec in DATASETS:
             with open(os.path.join(datasets_dir, spec["file"]), encoding="utf-8") as f:
-                dataset_ids[spec["name"]] = self.ldproject.upload_dataset(spec["name"], f.read(), spec["file"])
+                dataset_ids[spec["name"]] = self.ldproject.upload_dataset(spec["name"], f.read(), spec["file"],
+                                                                         key=spec["key"])
         print("Done")
 
         print("Creating playgrounds...")
