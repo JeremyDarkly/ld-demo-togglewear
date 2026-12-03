@@ -755,6 +755,25 @@ def ld_dataset(project_key, key):
     return meta.get("name"), rows, file
 
 
+def rows_sha(rows):
+    """A short fingerprint of a LaunchDarkly dataset's rows, as ld_dataset returns them."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def check_rows(rows, label):
+    """Stop on two rows with the same input and variables, as check_dataset
+    does for a file. LaunchDarkly takes them, from a promoted trace say, but
+    recording_handler matches judge calls to rows by input and variables, so
+    their scores would land on one row."""
+    seen = {}
+    for number, row in enumerate(rows, start=1):
+        key = json.dumps([row.get("input"), row.get("variables", {})], sort_keys=True)
+        if key in seen:
+            raise SystemExit(f"error: {label} rows {seen[key]} and {number} have the same input and variables, "
+                             "so their judge scores couldn't be told apart; remove one in LaunchDarkly")
+        seen[key] = number
+
+
 # LaunchDarkly's dataset upload screen showed a file with rows over about
 # 4,096 characters as empty, so a row this long is warned about.
 MAX_ROW_CHARS = 4000
@@ -851,8 +870,7 @@ async def run_target(evals, target, variation_key, args):
     if args.dataset:
         rows = args.dataset_rows
         result = Result(target["config"], variation_key, f"{args.dataset} (LaunchDarkly)", rows=len(rows),
-                        mode="full", dataset_sha=hashlib.sha256(json.dumps(rows, sort_keys=True).encode())
-                        .hexdigest()[:12])
+                        mode="full", dataset_sha=rows_sha(rows))
     else:
         rows = rows_for(target, args.quick)
         result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
@@ -906,6 +924,16 @@ async def run_target(evals, target, variation_key, args):
         return result
     finally:
         current = None
+    if args.dataset:
+        # run() read the dataset again itself, so a row added or edited in
+        # LaunchDarkly since main() read it would have been run without its
+        # shopper context, and the fingerprint would describe other rows.
+        _, now, _ = await asyncio.to_thread(ld_dataset, evals.project_key, args.dataset)
+        if rows_sha(now) != result.dataset_sha:
+            result.url = run.url
+            result.error = (f"{args.dataset} changed in LaunchDarkly during the run, so its results can't be "
+                            "matched to the rows read before it; run it again")
+            return result
     result.passed, result.url = run.passed, run.url
     s = run.summary
     result.summary = {"total": s.total_rows, "passed": s.passed_rows, "failed": s.failed_rows,
@@ -1238,6 +1266,7 @@ async def main(args):
         if args.quick or args.changed:
             sys.exit("error: --dataset runs every row of the LaunchDarkly dataset, so it takes no --quick or --changed")
         name, args.dataset_rows, file = ld_dataset(os.environ["LD_PROJECT_KEY"], args.dataset)
+        check_rows(args.dataset_rows, f"dataset {args.dataset!r}")
         targets = [t for t in targets if t["dataset"] == file]
         if not targets:
             sys.exit(f"error: no CI_EVALS entry runs on {args.dataset!r} ({name}): DATASETS uploads "
@@ -1268,7 +1297,8 @@ async def main(args):
                     with open(out, "w", encoding="utf-8") as f:
                         json.dump([] if out == args.json_out else load_baseline(args.baseline) or [], f)
             return 0
-    # A LaunchDarkly dataset's rows were checked as LaunchDarkly took them.
+    # A LaunchDarkly dataset's rows were checked for duplicates above; their
+    # length was checked as LaunchDarkly took them.
     long_rows = {} if args.dataset else {
         name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
     warning = long_rows_warning(long_rows)
