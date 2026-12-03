@@ -115,6 +115,9 @@ class Result:
     # scorer -> labels of the rows it left to the judges, for lacking what it
     # reads (ungraded).
     ungraded: dict = field(default_factory=dict)
+    # The Library dataset changed while the run read it, so its judge scores
+    # and hash may not describe the rows LaunchDarkly ran.
+    dataset_changed: bool = False
     key: str = ""
     passed: bool | None = None
     url: str = ""
@@ -164,11 +167,17 @@ current = None
 
 
 def row_label(metadata, row_input):
-    """How a row is named in the summary: its scenario, or who and what it is about."""
+    """How a row is named in the summary: its scenario, or who and what it is about.
+
+    A row with none of those, such as one saved from a trace, is named by a
+    hash of its input: the summary is public, and the row's text may not be.
+    Every seed file's row has one of them."""
     metadata = metadata or {}
     if metadata.get("scenario"):
         return metadata["scenario"]
     named = [metadata[k] for k in ("shopper", "product") if metadata.get(k)]
+    if not named:
+        return "row " + hashlib.sha256(str(row_input).encode()).hexdigest()[:8]
     question = " ".join(str(row_input).split())[:60]
     # A row about a product is named by it; otherwise its question says which it is.
     if "product" in metadata:
@@ -486,10 +495,16 @@ def recording_handler(inner, result, rows, judge_view, thresholds):
         if judging:
             if row is None:
                 raise RuntimeError("judge call for a row ci_eval.py can't find")
-            view = judge_view or (lambda r, answer, **_: (r["input"], answer))
+            plain = lambda r, answer, **_: (r["input"], answer)  # noqa: E731
             # Not history: that is the SDK's list of chat turns, passed on to
             # the handler below, and a string there breaks every judge call.
-            judged, user_input = view(row, user_input, variables=variables, calls=tool_calls.get(id(row)))
+            try:
+                judged, user_input = (judge_view or plain)(row, user_input, variables=variables,
+                                                           calls=tool_calls.get(id(row)))
+            except KeyError:
+                # A row without what the store's view is built from, such as
+                # one saved from a trace: the judges get its input as it is.
+                judged, user_input = plain(row, user_input)
             variables = {**variables, "message_history": message_history(variables, judged, user_input),
                          "response_to_evaluate": user_input}
         elif tool_handlers:
@@ -848,9 +863,10 @@ async def run_target(evals, target, variation_key, args):
     key = None if args.inline else library_key(target["dataset"])
     try:
         rows = file_rows(target["dataset"]) if key is None else library_rows(key)
-    except EvaluationsError as error:
+    except Exception as error:  # a timeout or bad JSON too: report it, run the other targets
         return Result(target["config"], variation_key, target["dataset"], dataset_key=key or "",
-                      error=f"couldn't read the Library dataset {key}: {error}")
+                      error=f"couldn't read the dataset {key or target['dataset']}: "
+                            f"{type(error).__name__}: {error}")
     result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
                     dataset_key=key or "", dataset_sha=rows_sha(rows))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
@@ -905,6 +921,15 @@ async def run_target(evals, target, variation_key, args):
     finally:
         current = None
     result.passed, result.url = run.passed, run.url
+    # The SDK read the rows again, by key, so an edit in LaunchDarkly between
+    # the two reads would match judge calls, Jev's points and the hash to
+    # other rows than it ran. The run has no version to pin, so it's checked.
+    if key is not None:
+        try:
+            if library_rows(key) != rows:
+                result.dataset_changed = True
+        except Exception:  # noqa: BLE001 - the run itself finished
+            pass
     s = run.summary
     result.summary = {"total": s.total_rows, "passed": s.passed_rows, "failed": s.failed_rows,
                       "errors": s.error_rows}
@@ -1197,6 +1222,9 @@ def markdown(results, baseline=None):
         for judge, scores in r.judge_scores.items():
             lines.append(f"\n`{name}` {judge}: mean {sum(scores) / len(scores):.2f}, "
                          f"lowest {min(scores):.2f}, over {len(scores)} rows")
+        if r.dataset_changed:
+            lines.append(f"\n`{name}`: the Library's `{r.dataset_key}` changed during the run, so its "
+                         "judge scores may be matched to the wrong rows. Run it again.")
         for scorer, labels in sorted(r.ungraded.items()):
             lines.append(f"\n`{name}` {scorer}: {len(labels)} rows not graded, left to the judges for lacking "
                          f"what it reads: {', '.join(labels)}")
@@ -1309,7 +1337,7 @@ async def main(args):
         # every other target's latest result and replaces this run's. A result
         # that errored or ran without a judge keeps the previous one.
         complete = [r for r in saved if not r["error"] and not r["skipped"] and not r["missing_judges"]
-                    and r["dataset_key"]]
+                    and r["dataset_key"] and not r["dataset_changed"]]
         ran = {(r["config"], r["variation"], r["dataset"]) for r in complete}
         kept = [b for b in baseline or []
                 if (b["config"], b["variation"], b.get("dataset")) not in ran]
