@@ -1598,6 +1598,11 @@ _OPUS = 'Bedrock.us.anthropic.claude-opus-5-5'
 _OPUS_ID = 'us.anthropic.claude-opus-5-5'
 _LLAMA = 'Bedrock.us.meta.llama4-maverick-17b-instruct-v1-0-0608c6db'
 _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
+# GLM 5.3 Flash on Fireworks, an open model, served by Fireworks rather than
+# Bedrock. LaunchDarkly's own model config again, carrying Fireworks' price.
+# The store reads its key from FIREWORKS_API_KEY.
+_GLM_FLASH = 'Fireworks-AI.accounts-fireworks-models-glm-5p3-flash-912fb770'
+_GLM_FLASH_ID = 'accounts/fireworks/models/glm-5p3-flash'
 # Jev, TypeSafe's decision model: an Order Decision variation and the Jev
 # judge. Asked by the store itself (lib/jev.ts), not through Bedrock.
 _JEV = 'TypeSafe.jev-1.14.0'
@@ -2101,6 +2106,25 @@ AI_CONFIGS = [
                 "member price and mention any perk that applies. Write plain text with no "
                 "markdown, headings or bullet points, and separate paragraphs with a blank "
                 "line.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Standard's prompt on an open model from Fireworks, to compare with
+         # Nova 2 Lite on cost and judge scores. No rule serves it, so it
+         # only runs where it is targeted or rolled out to.
+         {'ai_config_version_key': 'fireworks-glm-flash',
+          'ai_model_config_key': _GLM_FLASH,
+          'ai_config_version_name': 'Standard on Fireworks',
+          'description': 'Standard\'s short prompt on GLM 5.3 Flash, an open model served by '
+                         'Fireworks. Serves no one until it is targeted.',
+          # More room than Standard's 300: GLM reasons before it answers,
+          # and its reasoning counts against maxTokens, so at 300 it could
+          # use most of them and cut its reply off mid-sentence. The prompt,
+          # not the limit, keeps the reply to three sentences.
+          'model': {'modelName': _GLM_FLASH_ID,
+                    'parameters': {'maxTokens': 800}},
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "Keep every answer to one to three short sentences, and recommend at most two "
+                "products. Write plain text with no markdown, headings or bullet points.\n\n"
               + _SWAG_ASSISTANT_GROUNDING)}]}],
      'tools': ['search-products', 'get-product-details', 'get-member-perks', 'get-order-status'],
      'judges': [{'judgeConfigKey': 'togglewear-accuracy-judge', 'samplingRate': 1.0},

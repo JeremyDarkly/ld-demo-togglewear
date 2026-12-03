@@ -1,6 +1,7 @@
 """Evaluate the store's AI Configs offline, as demo_resources.py defines them.
 
     python ci_eval.py [--config fraud-decision-agent] [--variation claude-sonnet-4-6] [--inline]
+    python ci_eval.py --config swag-assistant --variation fireworks-glm-flash --dataset swag-assistant
 
 For each entry in CI_EVALS, and each variation its config's targeting serves
 and any in the entry's also, the AI SDK generates an answer for every row of
@@ -12,6 +13,10 @@ model stand-ins to call (swag_tools.py), and the judges see the calls the SDK
 recorded. A variation on a TypeSafe model config is Jev, which is asked
 through the store's own client instead of Bedrock (jev_handler), with
 TYPESAFE_API_KEY; without the key it is skipped, and the summary says so.
+A variation on a Fireworks model config runs on Fireworks (chat_model), with
+FIREWORKS_API_KEY, and is skipped the same way without it. --dataset runs on
+another dataset in the Library, by its key, in place of the one DATASETS
+gives the targets it belongs to, such as one made of promoted traces.
 The variation's model, parameters and prompt come from
 demo_resources.py rather than from LaunchDarkly, so a commit is evaluated
 before any project has it. The judges come from the project in .env, the demo
@@ -115,9 +120,6 @@ class Result:
     # scorer -> labels of the rows it left to the judges, for lacking what it
     # reads (ungraded).
     ungraded: dict = field(default_factory=dict)
-    # The Library dataset changed while the run read it, so its judge scores
-    # and hash may not describe the rows LaunchDarkly ran.
-    dataset_changed: bool = False
     key: str = ""
     passed: bool | None = None
     url: str = ""
@@ -568,6 +570,32 @@ def bedrock_model(invocation):
         **{BEDROCK_PARAMETERS[k]: v for k, v in parameters.items() if k in BEDROCK_PARAMETERS and v is not None})
 
 
+# A variation on one of LaunchDarkly's Fireworks model configs, such as the
+# Swag Assistant's fireworks-glm-flash, runs on Fireworks with
+# FIREWORKS_API_KEY, as it does in the store (lib/langchainModel.ts). The
+# catalog names the provider "Fireworks AI". Everything else, the judges
+# included, runs on Bedrock. LangChain's Fireworks model takes the same
+# parameter names as its Bedrock one.
+FIREWORKS_PROVIDERS = {"fireworks ai", "fireworks"}
+
+
+def is_fireworks(spec):
+    """Whether demo_resources.py's variation is on a Fireworks model config."""
+    return bool(spec) and spec.get("ai_model_config_key", "").startswith("Fireworks")
+
+
+def chat_model(invocation):
+    """bedrock_model, or Fireworks' model for a variation LaunchDarkly serves from Fireworks."""
+    if ((invocation.get("provider") or {}).get("name") or "").lower() not in FIREWORKS_PROVIDERS:
+        return bedrock_model(invocation)
+    from langchain_fireworks import ChatFireworks
+    model = invocation.get("model") or {}
+    parameters = model.get("parameters") or {}
+    return ChatFireworks(
+        model=model["name"],
+        **{BEDROCK_PARAMETERS[k]: v for k, v in parameters.items() if k in BEDROCK_PARAMETERS and v is not None})
+
+
 def agent_handler(llm):
     """The handler for agent-mode configs, which binds their output_format.
 
@@ -767,6 +795,35 @@ def rows_sha(rows):
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:12]
 
 
+def check_rows(rows, label):
+    """Stop the target on two rows with the same input and variables, as
+    check_dataset does for a file. LaunchDarkly takes them, from a trace
+    promoted twice say, but recording_handler matches judge calls to rows by
+    input and variables, so their scores would land on one row."""
+    seen = {}
+    for number, row in enumerate(rows, start=1):
+        key = json.dumps([row.get("input"), row.get("variables", {})], sort_keys=True)
+        if key in seen:
+            raise ValueError(f"{label} rows {seen[key]} and {number} have the same input and variables, "
+                             "so their judge scores couldn't be told apart; remove one in LaunchDarkly")
+        seen[key] = number
+
+
+# --dataset KEY runs on another dataset in the Library in place of the one
+# DATASETS gives a target, such as one made of promoted traces. It runs the
+# CI_EVALS entries whose seed file has that key, or the dataset's name in
+# DATASETS, and the run is linked to the dataset in LaunchDarkly.
+
+def dataset_file(key):
+    """The seed file of the DATASETS entry a Library dataset belongs to, by
+    its key or its name, and the dataset's name."""
+    spec = next((d for d in DATASETS if d["key"] == key), None)
+    if spec is not None:
+        return spec["file"], spec["name"]
+    name = ld_get(f"projects/{os.environ['LD_PROJECT_KEY']}/datasets/{key}").get("name")
+    return next((d["file"] for d in DATASETS if d["name"] == name), None), name
+
+
 # LaunchDarkly's dataset upload screen showed a file with rows over about
 # 4,096 characters as empty, so a row this long is warned about.
 MAX_ROW_CHARS = 4000
@@ -860,14 +917,19 @@ async def run_target(evals, target, variation_key, args):
     global current
     spec = spec_for(target["config"])
     variation = next(v for v in spec["variations"] if v["ai_config_version_key"] == variation_key)
-    key = None if args.inline else library_key(target["dataset"])
+    key = args.dataset or (None if args.inline else library_key(target["dataset"]))
+    # Another Library dataset than the target's own is told apart from it
+    # in the summary and the baseline.
+    label = f"{key} (LaunchDarkly)" if args.dataset else target["dataset"]
     try:
         rows = file_rows(target["dataset"]) if key is None else library_rows(key)
+        if key is not None:
+            check_rows(rows, f"dataset {key!r}")
     except Exception as error:  # a timeout or bad JSON too: report it, run the other targets
-        return Result(target["config"], variation_key, target["dataset"], dataset_key=key or "",
+        return Result(target["config"], variation_key, label, dataset_key=key or "",
                       error=f"couldn't read the dataset {key or target['dataset']}: "
                             f"{type(error).__name__}: {error}")
-    result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
+    result = Result(target["config"], variation_key, label, rows=len(rows),
                     dataset_key=key or "", dataset_sha=rows_sha(rows))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{stamp}"
@@ -892,9 +954,9 @@ async def run_target(evals, target, variation_key, args):
             # every judge.
             # A Jev variation gets jev_handler in agent_handler's place.
             handlers=[recording_handler(inner, result, rows, JUDGE_VIEWS.get(target["config"]), thresholds)
-                      for inner in (create_langchain_messages_handler(bedrock_model),
+                      for inner in (create_langchain_messages_handler(chat_model),
                                     jev_handler(variation, rows) if is_jev(variation)
-                                    else agent_handler(bedrock_model))],
+                                    else agent_handler(chat_model))],
             # These replace the variation's tools. Without an entry's tools
             # there are none: the store's Order Review agents call theirs
             # before they're handed on, and the other datasets carry what the
@@ -920,16 +982,21 @@ async def run_target(evals, target, variation_key, args):
         return result
     finally:
         current = None
-    result.passed, result.url = run.passed, run.url
-    # The SDK read the rows again, by key, so an edit in LaunchDarkly between
-    # the two reads would match judge calls, Jev's points and the hash to
-    # other rows than it ran. The run has no version to pin, so it's checked.
     if key is not None:
+        # run() read the dataset again itself, by key, with no version to
+        # pin, so a row added or edited in LaunchDarkly since run_target read
+        # it would have run without its shopper context, and the judge
+        # scores and the fingerprint would describe other rows.
         try:
-            if library_rows(key) != rows:
-                result.dataset_changed = True
-        except Exception:  # noqa: BLE001 - the run itself finished
-            pass
+            now = await asyncio.to_thread(library_rows, key)
+        except Exception as error:  # noqa: BLE001 - say so rather than trust it
+            now = f"{type(error).__name__}: {error}"
+        if now != rows:
+            result.url = run.url
+            result.error = (f"{key} changed in LaunchDarkly during the run, or couldn't be read again, so its "
+                            "results can't be matched to the rows read before it; run it again")
+            return result
+    result.passed, result.url = run.passed, run.url
     s = run.summary
     result.summary = {"total": s.total_rows, "passed": s.passed_rows, "failed": s.failed_rows,
                       "errors": s.error_rows}
@@ -1222,9 +1289,6 @@ def markdown(results, baseline=None):
         for judge, scores in r.judge_scores.items():
             lines.append(f"\n`{name}` {judge}: mean {sum(scores) / len(scores):.2f}, "
                          f"lowest {min(scores):.2f}, over {len(scores)} rows")
-        if r.dataset_changed:
-            lines.append(f"\n`{name}`: the Library's `{r.dataset_key}` changed during the run, so its "
-                         "judge scores may be matched to the wrong rows. Run it again.")
         for scorer, labels in sorted(r.ungraded.items()):
             lines.append(f"\n`{name}` {scorer}: {len(labels)} rows not graded, left to the judges for lacking "
                          f"what it reads: {', '.join(labels)}")
@@ -1277,6 +1341,15 @@ async def main(args):
     targets = [t for t in CI_EVALS if not args.config or t["config"] in args.config]
     if not targets:
         sys.exit(f"error: no CI_EVALS entry for {', '.join(args.config)}")
+    if args.dataset:
+        if args.inline or args.changed:
+            sys.exit("error: --dataset runs a Library dataset in place of the targets' own, so it takes no "
+                     "--inline or --changed")
+        file, name = dataset_file(args.dataset)
+        targets = [t for t in targets if t["dataset"] == file]
+        if not targets:
+            sys.exit(f"error: no CI_EVALS entry runs on {args.dataset!r} ({name}): DATASETS uploads "
+                     + (f"it from {file}" if file else "nothing under that name"))
     # What targeting serves and the entry's also, unless the entry's
     # variations or --variation says otherwise. --variation runs one whether
     # targeting serves it or not.
@@ -1299,7 +1372,10 @@ async def main(args):
                     with open(out, "w", encoding="utf-8") as f:
                         json.dump([] if out == args.json_out else load_baseline(args.baseline) or [], f)
             return 0
-    long_rows = {name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
+    # The seed files. A Library dataset's rows are checked for duplicates as
+    # each target reads them; their length was checked as LaunchDarkly took them.
+    long_rows = {} if args.dataset else {
+        name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
     warning = long_rows_warning(long_rows)
     if warning:
         print(warning, flush=True)
@@ -1316,6 +1392,11 @@ async def main(args):
                 result = Result(target["config"], variation, target["dataset"],
                                 skipped="TYPESAFE_API_KEY is empty, so Jev can't be called. Set the secret "
                                         "in the evals environment to evaluate it.")
+                print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
+            elif is_fireworks(spec) and not os.getenv("FIREWORKS_API_KEY"):
+                result = Result(target["config"], variation, target["dataset"],
+                                skipped="FIREWORKS_API_KEY is empty, so Fireworks can't be called. Set it "
+                                        "to evaluate this variation.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
             else:
                 result = await run_target(evals, target, variation, args)
@@ -1337,7 +1418,7 @@ async def main(args):
         # every other target's latest result and replaces this run's. A result
         # that errored or ran without a judge keeps the previous one.
         complete = [r for r in saved if not r["error"] and not r["skipped"] and not r["missing_judges"]
-                    and r["dataset_key"] and not r["dataset_changed"]]
+                    and r["dataset_key"]]
         ran = {(r["config"], r["variation"], r["dataset"]) for r in complete}
         kept = [b for b in baseline or []
                 if (b["config"], b["variation"], b.get("dataset")) not in ran]
@@ -1352,6 +1433,9 @@ if __name__ == "__main__":
     parser.add_argument("--variation", help="this variation instead of the ones targeting serves")
     parser.add_argument("--inline", action="store_true",
                         help="the seed files' rows from datasets/ instead of the Library's datasets")
+    parser.add_argument("--dataset", metavar="KEY",
+                        help="another Library dataset's key, such as one of promoted traces, in place of "
+                             "the one DATASETS gives each target it belongs to")
     parser.add_argument("--replace", nargs=2, action="append", metavar=("OLD", "NEW"),
                         help="replace OLD with NEW in the prompt; repeat for more")
     parser.add_argument("--label", default="local", help="goes in each run's key, such as pr-12")

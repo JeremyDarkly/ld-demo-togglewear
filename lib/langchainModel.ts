@@ -31,8 +31,29 @@ export async function langChainModel(config: AiConfigRep): Promise<BaseChatModel
   delete parameters.tools;
   return (await initChatModel(config.model?.name ?? "", {
     ...parameters,
-    modelProvider: (config.provider?.name ?? "").toLowerCase(),
+    modelProvider: langChainProvider(config),
   })) as unknown as BaseChatModel;
+}
+
+// LaunchDarkly's model catalog names some providers for people to read, and
+// a variation's provider is its model config's: "Fireworks AI", which
+// LangChain knows as "fireworks". Bedrock's is already LangChain's id.
+const LANGCHAIN_PROVIDERS: Record<string, string> = { "fireworks ai": "fireworks" };
+
+export function langChainProvider(config: Pick<AiConfigRep, "provider">): string {
+  const name = (config.provider?.name ?? "").toLowerCase();
+  return LANGCHAIN_PROVIDERS[name] ?? name;
+}
+
+// Who serves the model, as the OpenTelemetry generative AI conventions name
+// it, for the conversation trace (lib/llmTrace.ts). The conventions list
+// Bedrock as aws.bedrock and have no name for Fireworks, so it goes by
+// LangChain's.
+const TELEMETRY_PROVIDERS: Record<string, string> = { bedrock: "aws.bedrock" };
+
+export function telemetryProvider(config: Pick<AiConfigRep, "provider">): string {
+  const provider = langChainProvider(config);
+  return TELEMETRY_PROVIDERS[provider] ?? provider;
 }
 
 // A response's token counts. Reasoning tokens are billed as output, and
