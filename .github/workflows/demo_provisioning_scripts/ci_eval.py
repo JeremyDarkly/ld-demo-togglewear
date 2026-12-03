@@ -1,12 +1,12 @@
 """Evaluate the store's AI Configs offline, as demo_resources.py defines them.
 
-    python ci_eval.py [--config fraud-decision-agent] [--variation claude-sonnet-4-6] [--quick]
+    python ci_eval.py [--config fraud-decision-agent] [--variation claude-sonnet-4-6] [--inline]
     python ci_eval.py --config swag-assistant --variation fireworks-glm-flash --dataset swag-assistant
 
 For each entry in CI_EVALS, and each variation its config's targeting serves
 and any in the entry's also, the AI SDK generates an answer for every row of
-its dataset in datasets/, on Bedrock with your AWS credentials, then runs the
-entry's scorers and the
+its dataset in the project's Library, on Bedrock with your AWS credentials,
+then runs the entry's scorers and the
 judges attached to the variation, and any of the entry's own, each judge
 followed by its companions in JUDGE_COMPANIONS. An entry with tools gives the
 model stand-ins to call (swag_tools.py), and the judges see the calls the SDK
@@ -15,9 +15,8 @@ through the store's own client instead of Bedrock (jev_handler), with
 TYPESAFE_API_KEY; without the key it is skipped, and the summary says so.
 A variation on a Fireworks model config runs on Fireworks (chat_model), with
 FIREWORKS_API_KEY, and is skipped the same way without it. --dataset runs on
-a dataset in LaunchDarkly, by its key, instead of the file in datasets/ that
-DATASETS uploads it from, so rows added there, such as promoted traces, are
-evaluated too.
+another dataset in the Library, by its key, in place of the one DATASETS
+gives the targets it belongs to, such as one made of promoted traces.
 The variation's model, parameters and prompt come from
 demo_resources.py rather than from LaunchDarkly, so a commit is evaluated
 before any project has it. The judges come from the project in .env, the demo
@@ -26,11 +25,19 @@ project doesn't have yet, such as one a branch adds or renames, is left out of
 its target, which runs on without it; the summary names it and says the
 project needs the change applied, and the script exits non-zero.
 
+The Library's copy is the dataset: the file in datasets/ named by the entry
+only seeded it (DATASETS in demo_resources.py gives the key), and rows saved
+there from traces or edited there are evaluated with the rest. --inline runs
+the file's rows instead, to try a change to a file before its rows are added
+to the Library. A code scorer leaves a row without the metadata or variables
+it reads, such as one saved from a trace, to the judges: it scores 1, so it
+fails nothing in LaunchDarkly, and the summary counts the row as not graded.
+
 The judge alone decides a row. A companion, the same rubric on another model,
 is there to compare with: the summary counts the rows each passed and how
 often the two agree, but a companion's low scores aren't listed as misses.
 
-Before any model call, each dataset is checked: a duplicate row or a line
+Before any model call, each seed file is checked: a duplicate row or a line
 outside ASCII stops the run, and a row too long for LaunchDarkly's upload
 screen is a warning in the summary.
 
@@ -105,10 +112,14 @@ class Result:
     variation: str
     dataset: str
     rows: int = 0
-    # quick or full, and the dataset file's hash: a run is only compared row
-    # by row with a baseline run of the same mode over the same rows.
-    mode: str = ""
+    # The Library dataset's key the run read, or empty for --inline, and the
+    # rows' hash: a run is only compared row by row with a baseline run over
+    # the same rows.
+    dataset_key: str = ""
     dataset_sha: str = ""
+    # scorer -> labels of the rows it left to the judges, for lacking what it
+    # reads (ungraded).
+    ungraded: dict = field(default_factory=dict)
     key: str = ""
     passed: bool | None = None
     url: str = ""
@@ -158,11 +169,17 @@ current = None
 
 
 def row_label(metadata, row_input):
-    """How a row is named in the summary: its scenario, or who and what it is about."""
+    """How a row is named in the summary: its scenario, or who and what it is about.
+
+    A row with none of those, such as one saved from a trace, is named by a
+    hash of its input: the summary is public, and the row's text may not be.
+    Every seed file's row has one of them."""
     metadata = metadata or {}
     if metadata.get("scenario"):
         return metadata["scenario"]
     named = [metadata[k] for k in ("shopper", "product") if metadata.get(k)]
+    if not named:
+        return "row " + hashlib.sha256(str(row_input).encode()).hexdigest()[:8]
     question = " ".join(str(row_input).split())[:60]
     # A row about a product is named by it; otherwise its question says which it is.
     if "product" in metadata:
@@ -177,11 +194,21 @@ def record_verdict(result, name, kind, metadata, row_input, passed):
         result.verdicts.setdefault(row_label(metadata, row_input), {})[name] = bool(passed)
 
 
+def ungraded(name, row):
+    """A row a code scorer can't grade, such as one saved from a trace: it
+    scores 1, so LaunchDarkly fails nothing on it, and the judges decide it."""
+    if current is not None:
+        current.ungraded.setdefault(name, []).append(row_label(row.metadata, row.input))
+    return 1.0
+
+
 def score_decision(row, output):
     """decision_matches_points (code_checks.py) on a dataset row, with the
     miss listed when the decision or the total is wrong."""
     metadata = row.metadata or {}
     expected, points = metadata.get("expected_decision"), metadata.get("risk_points")
+    if expected is None or points is None:
+        return ungraded("decision-matches-points", row)
     result = decision_matches_points(output, expected, points)
     record_verdict(current, "decision-matches-points", "scorer", metadata, row.input, result.passed)
     if current is not None and result.reasons:
@@ -196,6 +223,8 @@ def score_stylist_reply(row, output):
     """stylist_reply_usable (code_checks.py) on a dataset row, with the
     sizes and catalog its variables gave the stylist."""
     variables = row.variables or {}
+    if not variables.get("product_facts") or not variables.get("catalog"):
+        return ungraded("stylist-reply-usable", row)
     sizes = json.loads(variables.get("product_facts") or "{}").get("sizes") or []
     catalog = [p["slug"] for p in json.loads(variables.get("catalog") or "[]")]
     result = stylist_reply_usable(output, sizes, catalog)
@@ -210,6 +239,8 @@ def score_case_note(row, output):
     """case_note_covers_the_case (code_checks.py) on a dataset row, with each
     signal's points read from the row's input."""
     metadata = row.metadata or {}
+    if metadata.get("expected_decision") is None:
+        return ungraded("case-note-covers-the-case", row)
     result = case_note_covers_the_case(output, metadata.get("expected_decision"),
                                        SIGNAL_POINTS.findall(row.input or ""))
     record_verdict(current, "case-note-covers-the-case", "scorer", metadata, row.input, result.passed)
@@ -466,10 +497,16 @@ def recording_handler(inner, result, rows, judge_view, thresholds):
         if judging:
             if row is None:
                 raise RuntimeError("judge call for a row ci_eval.py can't find")
-            view = judge_view or (lambda r, answer, **_: (r["input"], answer))
+            plain = lambda r, answer, **_: (r["input"], answer)  # noqa: E731
             # Not history: that is the SDK's list of chat turns, passed on to
             # the handler below, and a string there breaks every judge call.
-            judged, user_input = view(row, user_input, variables=variables, calls=tool_calls.get(id(row)))
+            try:
+                judged, user_input = (judge_view or plain)(row, user_input, variables=variables,
+                                                           calls=tool_calls.get(id(row)))
+            except KeyError:
+                # A row without what the store's view is built from, such as
+                # one saved from a trace: the judges get its input as it is.
+                judged, user_input = plain(row, user_input)
             variables = {**variables, "message_history": message_history(variables, judged, user_input),
                          "response_to_evaluate": user_input}
         elif tool_handlers:
@@ -720,58 +757,71 @@ def generation_for(target, variation, replace=()):
     return generation
 
 
-def rows_for(target, quick):
-    """The dataset's rows, in the shape run() takes."""
-    with open(os.path.join(HERE, "datasets", target["dataset"]), encoding="utf-8") as f:
+def library_key(dataset):
+    """The Library key of the dataset a seed file in datasets/ seeded."""
+    spec = next((d for d in DATASETS if d["file"] == dataset), None)
+    if spec is None:
+        raise SystemExit(f"error: datasets/{dataset} isn't in DATASETS, so it has no dataset in the Library")
+    return spec["key"]
+
+
+def library_rows(key):
+    """Every row of the Library dataset, in the order the SDK runs them.
+
+    The SDK reads them itself to run them, by key. These are for what it
+    doesn't hand on: matching a judge call to its row, Jev's points and the
+    rows' hash."""
+    project, rows, offset = os.environ["LD_PROJECT_KEY"], [], 0
+    while True:
+        page = ld_get(f"projects/{project}/datasets/{key}/rows?mode=all&limit=200&offset={offset}")
+        rows += page.get("items") or []
+        offset = len(rows)
+        if not page.get("items") or offset >= page.get("totalCount", 0):
+            break
+    rows.sort(key=lambda r: r["rowIndex"])
+    return [{"input": r.get("input") or "", "expectedOutput": r.get("expectedOutput") or "",
+             "variables": r.get("variables") or {}, "metadata": r.get("metadata") or {}} for r in rows]
+
+
+def file_rows(dataset):
+    """The seed file's rows, in the shape run() takes, for --inline."""
+    with open(os.path.join(HERE, "datasets", dataset), encoding="utf-8") as f:
         rows = [json.loads(line) for line in f if line.strip()]
-    if quick and isinstance(target.get("quick"), int):
-        rows = rows[:target["quick"]]
-    elif quick and target.get("quick"):
-        rows = [r for r in rows if r.get("metadata", {}).get("scenario") in target["quick"]]
     return [{"input": r["input"], "expectedOutput": r.get("expected_output", ""),
              "variables": r.get("variables", {}), "metadata": r.get("metadata", {})} for r in rows]
 
 
-# --dataset KEY runs on a dataset in LaunchDarkly instead of the file it was
-# uploaded from, such as one a promoted trace has added rows to. It runs the
-# CI_EVALS entries on that file, the one DATASETS uploads under the dataset's
-# name, and the run is linked to the dataset in LaunchDarkly. Its rows come
-# back in the shape rows_for gives, and are read here too so each judge call
-# can be matched to its row.
-
-def ld_dataset(project_key, key):
-    """The LaunchDarkly dataset: its name, its rows in run()'s shape, and the file DATASETS uploads under that name."""
-    meta = ld_get(f"projects/{project_key}/datasets/{key}")
-    rows, offset = [], 0
-    while True:
-        page = ld_get(f"projects/{project_key}/datasets/{key}/rows?mode=all&limit=100&offset={offset}")
-        items = page.get("items") or []
-        rows += [{"input": r["input"], "expectedOutput": r.get("expectedOutput", ""),
-                  "variables": r.get("variables") or {}, "metadata": r.get("metadata") or {}} for r in items]
-        offset += len(items)
-        if not items or offset >= page.get("totalCount", 0):
-            break
-    file = next((d["file"] for d in DATASETS if d["name"] == meta.get("name")), None)
-    return meta.get("name"), rows, file
-
-
 def rows_sha(rows):
-    """A short fingerprint of a LaunchDarkly dataset's rows, as ld_dataset returns them."""
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def check_rows(rows, label):
-    """Stop on two rows with the same input and variables, as check_dataset
-    does for a file. LaunchDarkly takes them, from a promoted trace say, but
-    recording_handler matches judge calls to rows by input and variables, so
-    their scores would land on one row."""
+    """Stop the target on two rows with the same input and variables, as
+    check_dataset does for a file. LaunchDarkly takes them, from a trace
+    promoted twice say, but recording_handler matches judge calls to rows by
+    input and variables, so their scores would land on one row."""
     seen = {}
     for number, row in enumerate(rows, start=1):
         key = json.dumps([row.get("input"), row.get("variables", {})], sort_keys=True)
         if key in seen:
-            raise SystemExit(f"error: {label} rows {seen[key]} and {number} have the same input and variables, "
+            raise ValueError(f"{label} rows {seen[key]} and {number} have the same input and variables, "
                              "so their judge scores couldn't be told apart; remove one in LaunchDarkly")
         seen[key] = number
+
+
+# --dataset KEY runs on another dataset in the Library in place of the one
+# DATASETS gives a target, such as one made of promoted traces. It runs the
+# CI_EVALS entries whose seed file has that key, or the dataset's name in
+# DATASETS, and the run is linked to the dataset in LaunchDarkly.
+
+def dataset_file(key):
+    """The seed file of the DATASETS entry a Library dataset belongs to, by
+    its key or its name, and the dataset's name."""
+    spec = next((d for d in DATASETS if d["key"] == key), None)
+    if spec is not None:
+        return spec["file"], spec["name"]
+    name = ld_get(f"projects/{os.environ['LD_PROJECT_KEY']}/datasets/{key}").get("name")
+    return next((d["file"] for d in DATASETS if d["name"] == name), None), name
 
 
 # LaunchDarkly's dataset upload screen showed a file with rows over about
@@ -867,28 +917,36 @@ async def run_target(evals, target, variation_key, args):
     global current
     spec = spec_for(target["config"])
     variation = next(v for v in spec["variations"] if v["ai_config_version_key"] == variation_key)
-    if args.dataset:
-        rows = args.dataset_rows
-        result = Result(target["config"], variation_key, f"{args.dataset} (LaunchDarkly)", rows=len(rows),
-                        mode="full", dataset_sha=rows_sha(rows))
-    else:
-        rows = rows_for(target, args.quick)
-        result = Result(target["config"], variation_key, target["dataset"], rows=len(rows),
-                        mode="quick" if args.quick else "full", dataset_sha=dataset_sha(target["dataset"]))
+    key = args.dataset or (None if args.inline else library_key(target["dataset"]))
+    # Another Library dataset than the target's own is told apart from it
+    # in the summary and the baseline.
+    label = f"{key} (LaunchDarkly)" if args.dataset else target["dataset"]
+    try:
+        rows = file_rows(target["dataset"]) if key is None else library_rows(key)
+        if key is not None:
+            check_rows(rows, f"dataset {key!r}")
+    except Exception as error:  # a timeout or bad JSON too: report it, run the other targets
+        return Result(target["config"], variation_key, label, dataset_key=key or "",
+                      error=f"couldn't read the dataset {key or target['dataset']}: "
+                            f"{type(error).__name__}: {error}")
+    result = Result(target["config"], variation_key, label, rows=len(rows),
+                    dataset_key=key or "", dataset_sha=rows_sha(rows))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{stamp}"
     tools = swag_tools.eval_tools() if target.get("tools") == "swag-assistant" else []
     result.tools = [t.key for t in tools]
     judges = judges_for(target, spec)
-    print(f"running {target['config']}/{variation_key} on {len(rows)} rows of {result.dataset}"
+    print(f"running {target['config']}/{variation_key} on {len(rows)} rows of "
+          + (f"the Library's {key}" if key else f"datasets/{target['dataset']}, inline")
           + (f" with tools {', '.join(result.tools)}" if tools else ""), flush=True)
     current = result
     try:
         thresholds = await judge_thresholds(evals, judges, result)
         run = await evals.run(
             key=result.key,
-            # A LaunchDarkly dataset by its key, so the run is linked to it.
-            dataset=args.dataset or rows,
+            # By key, so LaunchDarkly records the run against the Library
+            # dataset, at the version it has now.
+            dataset=key or rows,
             ai_config=AIConfig(key=target["config"], variation=variation_key),
             generation=generation_for(target, variation, args.replace or ()),
             # The SDK picks the handler by the config's mode: agent_handler
@@ -924,26 +982,25 @@ async def run_target(evals, target, variation_key, args):
         return result
     finally:
         current = None
-    if args.dataset:
-        # run() read the dataset again itself, so a row added or edited in
-        # LaunchDarkly since main() read it would have been run without its
-        # shopper context, and the fingerprint would describe other rows.
-        _, now, _ = await asyncio.to_thread(ld_dataset, evals.project_key, args.dataset)
-        if rows_sha(now) != result.dataset_sha:
+    if key is not None:
+        # run() read the dataset again itself, by key, with no version to
+        # pin, so a row added or edited in LaunchDarkly since run_target read
+        # it would have run without its shopper context, and the judge
+        # scores and the fingerprint would describe other rows.
+        try:
+            now = await asyncio.to_thread(library_rows, key)
+        except Exception as error:  # noqa: BLE001 - say so rather than trust it
+            now = f"{type(error).__name__}: {error}"
+        if now != rows:
             result.url = run.url
-            result.error = (f"{args.dataset} changed in LaunchDarkly during the run, so its results can't be "
-                            "matched to the rows read before it; run it again")
+            result.error = (f"{key} changed in LaunchDarkly during the run, or couldn't be read again, so its "
+                            "results can't be matched to the rows read before it; run it again")
             return result
     result.passed, result.url = run.passed, run.url
     s = run.summary
     result.summary = {"total": s.total_rows, "passed": s.passed_rows, "failed": s.failed_rows,
                       "errors": s.error_rows}
     return result
-
-
-def dataset_sha(name):
-    with open(os.path.join(HERE, "datasets", name), "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()[:12]
 
 
 # ---- What changed ----
@@ -1044,15 +1101,14 @@ def miss_key(miss):
 
 
 def baseline_for(r, baseline):
-    """The baseline run of the result's config, variation, mode and dataset,
-    if any."""
-    return next((b for b in baseline or [] if (b["config"], b["variation"], b.get("mode"), b.get("dataset"))
-                 == (r.config, r.variation, r.mode, r.dataset) and not b.get("error")), None)
+    """The baseline run of the result's config, variation and dataset, if any."""
+    return next((b for b in baseline or [] if (b["config"], b["variation"], b.get("dataset"))
+                 == (r.config, r.variation, r.dataset) and not b.get("error")), None)
 
 
 def comparison(results, baseline):
     """Markdown comparing each result with the baseline run of the same
-    config, variation, mode and dataset, or None with no baseline at all."""
+    config, variation and dataset, or None with no baseline at all."""
     if baseline is None:
         return None
     lines = ["", "### Compared with `main`", ""]
@@ -1119,7 +1175,7 @@ KINDS = ("scorer", "judge", "statement")
 def criteria_tables(results, baseline=None):
     """The summary's "Rows each scorer and judge passed" table, and the
     "Comparison only" table for COMPARISON_ONLY's scorers. Each count says how
-    it changed from the baseline run of the same config, variation and mode,
+    it changed from the baseline run of the same config, variation and dataset,
     when that run has the criterion."""
     rows, compared = [], []
     for r in results:
@@ -1221,7 +1277,8 @@ def markdown(results, baseline=None):
         run = f"[{r.key}]({r.url})" if r.url else r.key
         served_by = ", ".join(r.served_by) or "not served by targeting"
         tools = ", ".join(f"`{t}`" for t in r.tools) or "none"
-        lines.append(f"| `{r.config}` | `{r.variation}` | {served_by} | {tools} | `{r.dataset}` | {passed} | {verdict} "
+        dataset = f"`{r.dataset_key}`" if r.dataset_key else f"`datasets/{r.dataset}`, inline"
+        lines.append(f"| `{r.config}` | `{r.variation}` | {served_by} | {tools} | {dataset} | {passed} | {verdict} "
                      f"| {run} |")
     lines += missing_judges_note(results)
     lines += criteria_tables(results, baseline)
@@ -1232,6 +1289,9 @@ def markdown(results, baseline=None):
         for judge, scores in r.judge_scores.items():
             lines.append(f"\n`{name}` {judge}: mean {sum(scores) / len(scores):.2f}, "
                          f"lowest {min(scores):.2f}, over {len(scores)} rows")
+        for scorer, labels in sorted(r.ungraded.items()):
+            lines.append(f"\n`{name}` {scorer}: {len(labels)} rows not graded, left to the judges for lacking "
+                         f"what it reads: {', '.join(labels)}")
         if r.row_errors:
             lines += ["", f"**{name} row errors:**", ""]
             lines += [f"- `{e}`" for e in r.row_errors]
@@ -1240,6 +1300,26 @@ def markdown(results, baseline=None):
                       "| Row | Expected | Actual |", "|---|---|---|"]
             lines += [f"| {m.row} | {m.expected} | {m.actual.replace('|', '/')} |" for m in r.misses]
             lines += ["", "</details>"]
+    return "\n".join(lines) + "\n"
+
+
+def seed_note(args, pairs):
+    """The summary's note on seed files a change touched: the runs read the
+    Library's datasets, which a change to a file doesn't reach."""
+    if args.inline:
+        return ("\nThese runs read the seed files in `datasets/`, inline, not the Library's datasets, "
+                "so they're kept out of `--baseline-out`.\n")
+    if not args.changed or git("cat-file", "-e", f"{args.changed}^{{commit}}").returncode != 0:
+        return ""
+    files = dict.fromkeys(t["dataset"] for t, _ in pairs)
+    changed = [f for f in files if git("diff", "--quiet", args.changed, "HEAD", "--",
+                                       f":(top){repo_path(os.path.join('datasets', f))}").returncode]
+    if not changed:
+        return ""
+    lines = ["", "### Seed files changed", "",
+             "These runs read the Library's datasets, so a change to a seed file isn't evaluated until "
+             "its rows are added to the dataset in the project too. `ci_eval.py --inline` runs the file's.", ""]
+    lines += [f"- `datasets/{f}`: the Library's `{library_key(f)}`" for f in changed]
     return "\n".join(lines) + "\n"
 
 
@@ -1261,12 +1341,11 @@ async def main(args):
     targets = [t for t in CI_EVALS if not args.config or t["config"] in args.config]
     if not targets:
         sys.exit(f"error: no CI_EVALS entry for {', '.join(args.config)}")
-    args.dataset_rows = None
     if args.dataset:
-        if args.quick or args.changed:
-            sys.exit("error: --dataset runs every row of the LaunchDarkly dataset, so it takes no --quick or --changed")
-        name, args.dataset_rows, file = ld_dataset(os.environ["LD_PROJECT_KEY"], args.dataset)
-        check_rows(args.dataset_rows, f"dataset {args.dataset!r}")
+        if args.inline or args.changed:
+            sys.exit("error: --dataset runs a Library dataset in place of the targets' own, so it takes no "
+                     "--inline or --changed")
+        file, name = dataset_file(args.dataset)
         targets = [t for t in targets if t["dataset"] == file]
         if not targets:
             sys.exit(f"error: no CI_EVALS entry runs on {args.dataset!r} ({name}): DATASETS uploads "
@@ -1284,11 +1363,7 @@ async def main(args):
             unevaluated[t["config"]] = {v: by for v, by in served[t["config"]].items() if v not in t["variations"]}
     note = unevaluated_note(unevaluated)
     if args.changed:
-        pairs, everything = changed_since(args.changed, pairs)
-        if everything:
-            # The runner itself changed, so its result could differ for any
-            # target: all of them, on their quick rows.
-            args.quick = True
+        pairs, _ = changed_since(args.changed, pairs)
         if not pairs:
             write_summary("## Offline evals\n\nNo AI Config, judge, prompt snippet or dataset that CI "
                           f"evaluates changed since `{args.changed[:7]}`, so nothing was evaluated.\n" + note, args)
@@ -1297,8 +1372,8 @@ async def main(args):
                     with open(out, "w", encoding="utf-8") as f:
                         json.dump([] if out == args.json_out else load_baseline(args.baseline) or [], f)
             return 0
-    # A LaunchDarkly dataset's rows were checked for duplicates above; their
-    # length was checked as LaunchDarkly took them.
+    # The seed files. A Library dataset's rows are checked for duplicates as
+    # each target reads them; their length was checked as LaunchDarkly took them.
     long_rows = {} if args.dataset else {
         name: check_dataset(name) for name in dict.fromkeys(t["dataset"] for t, _ in pairs)}
     warning = long_rows_warning(long_rows)
@@ -1315,13 +1390,11 @@ async def main(args):
             if is_jev(spec) and not os.getenv("TYPESAFE_API_KEY"):
                 # Advisory, like the rest: the other targets run on.
                 result = Result(target["config"], variation, target["dataset"],
-                                mode="quick" if args.quick else "full",
                                 skipped="TYPESAFE_API_KEY is empty, so Jev can't be called. Set the secret "
                                         "in the evals environment to evaluate it.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
             elif is_fireworks(spec) and not os.getenv("FIREWORKS_API_KEY"):
                 result = Result(target["config"], variation, target["dataset"],
-                                mode="quick" if args.quick else "full",
                                 skipped="FIREWORKS_API_KEY is empty, so Fireworks can't be called. Set it "
                                         "to evaluate this variation.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
@@ -1331,7 +1404,7 @@ async def main(args):
             results.append(result)
     finally:
         await shutdown()
-    text = markdown(results, baseline) + note + warning
+    text = markdown(results, baseline) + note + warning + seed_note(args, pairs)
     if args.baseline:
         text += comparison(results, baseline) or (
             "\n### Compared with `main`\n\nNo result from `main` to compare with yet.\n")
@@ -1344,10 +1417,11 @@ async def main(args):
         # A run on main may evaluate only what changed, so the baseline keeps
         # every other target's latest result and replaces this run's. A result
         # that errored or ran without a judge keeps the previous one.
-        complete = [r for r in saved if not r["error"] and not r["skipped"] and not r["missing_judges"]]
-        ran = {(r["config"], r["variation"], r["mode"], r["dataset"]) for r in complete}
+        complete = [r for r in saved if not r["error"] and not r["skipped"] and not r["missing_judges"]
+                    and r["dataset_key"]]
+        ran = {(r["config"], r["variation"], r["dataset"]) for r in complete}
         kept = [b for b in baseline or []
-                if (b["config"], b["variation"], b.get("mode"), b.get("dataset")) not in ran]
+                if (b["config"], b["variation"], b.get("dataset")) not in ran]
         with open(args.baseline_out, "w", encoding="utf-8") as f:
             json.dump(kept + complete, f, indent=2)
     return 1 if any(r.error or r.missing_judges for r in results) else 0
@@ -1357,10 +1431,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", action="append", help="only this config; repeat for more")
     parser.add_argument("--variation", help="this variation instead of the ones targeting serves")
-    parser.add_argument("--quick", action="store_true", help="only the rows named in quick")
+    parser.add_argument("--inline", action="store_true",
+                        help="the seed files' rows from datasets/ instead of the Library's datasets")
     parser.add_argument("--dataset", metavar="KEY",
-                        help="a LaunchDarkly dataset's key, such as swag-assistant, in place of the file "
-                             "DATASETS uploads it from")
+                        help="another Library dataset's key, such as one of promoted traces, in place of "
+                             "the one DATASETS gives each target it belongs to")
     parser.add_argument("--replace", nargs=2, action="append", metavar=("OLD", "NEW"),
                         help="replace OLD with NEW in the prompt; repeat for more")
     parser.add_argument("--label", default="local", help="goes in each run's key, such as pr-12")
@@ -1368,7 +1443,7 @@ if __name__ == "__main__":
     parser.add_argument("--summary-file", default=os.getenv("GITHUB_STEP_SUMMARY"))
     parser.add_argument("--json-out")
     parser.add_argument("--changed", metavar="BASE",
-                        help="only what changed since this commit; everything, quick, if ci_eval.py did")
+                        help="only what changed since this commit; everything, if ci_eval.py did")
     parser.add_argument("--baseline", metavar="FILE",
                         help="a --baseline-out from main to compare with; a missing file is noted, not an error")
     parser.add_argument("--baseline-out", metavar="FILE",

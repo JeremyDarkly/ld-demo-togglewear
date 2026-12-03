@@ -2566,11 +2566,19 @@ AGENT_GRAPHS = [
 # and the Personal Stylist and Swag Assistant data is what the storefront's
 # tools return (lib/swagAssistantTools.ts). If the catalog, the accounts or
 # the agents' instructions change, these go stale.
+#
+# The files only seed a new project. Once built, the dataset in the
+# project's Library, by its key, is the one every eval reads: it grows there,
+# from rows saved from traces and edits in LaunchDarkly, and ci_eval.py runs
+# on it. A change to a file reaches a project that already has the dataset
+# only when its rows are added there too.
 DATASETS = [
-    {'name': 'Order Decision', 'file': 'order_decision.jsonl'},
-    {'name': 'Case Note', 'file': 'case_note.jsonl'},
-    {'name': 'Personal Stylist', 'file': 'personal_stylist.jsonl'},
-    {'name': 'Swag Assistant', 'file': 'swag_assistant.jsonl'},
+    {'name': 'Order Decision', 'key': 'order-decision', 'file': 'order_decision.jsonl'},
+    {'name': 'Case Note', 'key': 'case-note', 'file': 'case_note.jsonl'},
+    {'name': 'Personal Stylist', 'key': 'personal-stylist', 'file': 'personal_stylist.jsonl'},
+    {'name': 'Swag Assistant', 'key': 'swag-assistant', 'file': 'swag_assistant.jsonl'},
+    # No playground uses it: it is the Swag Assistant's CI eval with tools.
+    {'name': 'Swag Assistant Tools', 'key': 'swag-assistant-tools', 'file': 'swag_assistant_tools.jsonl'},
 ]
 
 # A playground runs its models from LaunchDarkly rather than from the store,
@@ -2663,12 +2671,12 @@ PLAYGROUNDS = [
 # ---- Offline evaluations in CI ----
 #
 # Not built into a project: ci_eval.py reads this table and evaluates each
-# config as this file defines it, over the rows of its dataset in datasets/,
-# on Bedrock like the store. The project it runs in only holds the judges and
-# the evaluations it creates. scorers are ci_eval.py's own checks of each
+# config as this file defines it, over the rows of its dataset in the
+# project's Library (dataset is the seed file, and DATASETS gives its key),
+# on Bedrock like the store. The project it runs in holds the datasets, the
+# judges and the evaluations it creates. scorers are ci_eval.py's own checks of each
 # answer; the config's attached judges run as well, each followed by its
-# companions in JUDGE_COMPANIONS, below, which only compare. quick is the rows a
-# --quick run takes: their metadata scenarios, or how many from the top.
+# companions in JUDGE_COMPANIONS, below, which only compare.
 # Each variation the config's targeting serves is evaluated: its fallthrough,
 # each rule's, both sides of a guarded rollout and an adaptive trigger's
 # serve. also is more variations to evaluate besides those, such as one that
@@ -2706,29 +2714,23 @@ CI_EVALS = [
      # Jev serves no one yet, so it is named to be evaluated with the
      # variation targeting serves. ci_eval.py asks it through the store's
      # client with TYPESAFE_API_KEY, and skips it without the key.
-     'also': ['jev-choice'],
-     'quick': ['ordinary-member', 'just-under-value', 'high-value-platinum',
-               'value-and-quantity', 'blocked-zip-gold', 'blocked-zip-small']},
+     'also': ['jev-choice']},
     # No judges attached, so the case-note-quality optimization's acceptance
     # statements stand in for them, each at its own threshold.
     {'config': 'case-note-agent',
      'dataset': 'case_note.jsonl',
      'scorers': ['case-note-covers-the-case'],
-     'statements': 'case-note-quality',
-     'quick': ['high-value-platinum', 'value-and-quantity', 'blocked-zip-gold',
-               'blocked-zip-small']},
+     'statements': 'case-note-quality'},
     # Both of the guarded rollout's models. The scorer checks what the page
     # acts on, the size and the pairing; the judges score the note.
     {'config': 'personal-stylist',
      'dataset': 'personal_stylist.jsonl',
-     'scorers': ['stylist-reply-usable'],
-     'quick': 6},
+     'scorers': ['stylist-reply-usable']},
     # Both variations shoppers get. In the store it calls its tools; here it
     # is handed what they returned, as in its playground.
     {'config': 'swag-assistant',
      'dataset': 'swag_assistant.jsonl',
-     'user_message': _SWAG_USER,
-     'quick': 6},
+     'user_message': _SWAG_USER},
     # The same variations calling their tools, as in the store: swag_tools.py's
     # stand-ins answer from the store's real tools, as the row's shopper. The
     # tool-use judge grades the calls against the row's expected_tools, and
@@ -2738,8 +2740,7 @@ CI_EVALS = [
      'tools': 'swag-assistant',
      'judges': [{'judgeConfigKey': 'togglewear-ci-tool-use-judge', 'threshold': 0.8,
                  'ground_truth': 'Expected tool calls (an empty list means no tool is needed): '
-                                 '{{expected_tools}}'}],
-     'quick': 6},
+                                 '{{expected_tools}}'}]},
 ]
 
 # Judge key -> the companion judges ci_eval.py runs right after it, on every

@@ -1,21 +1,26 @@
 name: Offline Evals
 
-# Evaluates the store's AI Configs against their datasets with
-# demo_provisioning_scripts/ci_eval.py, as demo_resources.py defines them, on
+# Evaluates the store's AI Configs against their datasets in the demo
+# project's Library with demo_provisioning_scripts/ci_eval.py, as
+# demo_resources.py defines them, on
 # Bedrock, and on Jev for the Order Decision's Jev variation. Advisory: it
 # reports scores and links to each run in LaunchDarkly, and fails only when a
 # run can't be completed, or a judge it needs isn't in the project yet. Never
 # make it a required check.
 #
-#   Manual run    The targets chosen, quick or full. GitHub lets only people
-#                 with write access to the repository start one.
-#   Push to main  Only the targets whose config, judges, snippets or dataset
-#                 changed, on their quick rows, and the quick baseline is
-#                 updated.
-#   Pull request  The same, compared with main's quick baseline, in one
-#                 comment on the PR. Branches in this repository only: a fork
-#                 gets no secrets.
-#   Nightly       Every target on every row, and the full baseline is updated.
+#   Manual run    The targets chosen. GitHub lets only people with write
+#                 access to the repository start one.
+#   Push to main  Only the targets whose config, judges, snippets or seed
+#                 file changed, and the baseline is updated.
+#   Pull request  The same, compared with main's baseline, in one comment on
+#                 the PR. Branches in this repository only: a fork gets no
+#                 secrets.
+#   Nightly       Every target, which picks up rows added to the Library's
+#                 datasets since, and the baseline is updated.
+#
+# Every run reads every row of each Library dataset. A seed file in
+# datasets/ only builds a new project's dataset, so a change to one is
+# listed in the summary until its rows are added to the Library too.
 #
 # Unlike the build workflows, this doesn't call authorize.yaml: who may run
 # the evals is decided by the repository's own access, not by a list of
@@ -52,12 +57,6 @@ on:
       variation:
         description: 'One variation of it (blank for those its targeting serves)'
         required: false
-      mode:
-        description: 'quick or full'
-        required: true
-        default: quick
-        type: choice
-        options: [quick, full]
   push:
     branches: [main]
     paths:
@@ -198,7 +197,6 @@ jobs:
           REF: ${{ github.ref }}
           INPUT_CONFIG: ${{ inputs.config }}
           INPUT_VARIATION: ${{ inputs.variation }}
-          INPUT_MODE: ${{ inputs.mode }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -217,42 +215,36 @@ jobs:
                 echo "::error::A variation needs its config too."
                 exit 1
               fi
-              mode="$INPUT_MODE"
               [ -n "$INPUT_CONFIG" ] && args+=(--config "$INPUT_CONFIG")
               [ -n "$INPUT_VARIATION" ] && args+=(--variation "$INPUT_VARIATION")
               label="manual-${SHA:0:7}"
               ;;
             push)
-              mode=quick
               args+=(--changed "$PUSH_BEFORE")
               label="main-${SHA:0:7}"
               ;;
             pull_request)
-              mode=quick
               args+=(--changed "$PR_BASE")
               label="pr-$PR_NUMBER-${SHA:0:7}"
               ;;
             schedule)
-              mode=full
               label="nightly-${SHA:0:7}"
               ;;
           esac
-          [ "$mode" = quick ] && args+=(--quick)
-          # Only main's runs update its baseline, one per mode.
+          # Only main's runs update its baseline.
           [ "$REF" = refs/heads/main ] && update=true || update=false
           {
-            echo "mode=$mode"
             echo "label=$label"
             echo "update=$update"
             echo "args=${args[*]}"
           } >> "$GITHUB_OUTPUT"
 
-      # The latest baseline main saved for this mode, if any. A missing one
+      # The latest baseline main saved, if any. A missing one
       # is reported in the summary, not an error.
       - name: Download main's baseline
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: eval-baseline-${{ steps.plan.outputs.mode }}
+          NAME: eval-baseline
           REPO: ${{ github.repository }}
         run: |
           mkdir -p baseline
@@ -286,7 +278,7 @@ jobs:
         if: steps.plan.outputs.update == 'true' && steps.run.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: eval-baseline-${{ steps.plan.outputs.mode }}
+          name: eval-baseline
           path: baseline.json
           retention-days: 90
 
