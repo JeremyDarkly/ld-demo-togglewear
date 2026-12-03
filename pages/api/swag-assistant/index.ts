@@ -31,6 +31,7 @@ import {
   langChainModel,
   renderedMessages,
   structuredTools,
+  telemetryProvider,
   toLangChain,
   toolDefinitions,
   usageOf,
@@ -171,6 +172,7 @@ export async function converse(
         const response = (await model.invoke(messages)) as AIMessage;
         return { response, usage: usageOf(response) };
       },
+      telemetryProvider(config),
     );
     addUsage(tokens, usageOf(response));
     messages.push(response);
