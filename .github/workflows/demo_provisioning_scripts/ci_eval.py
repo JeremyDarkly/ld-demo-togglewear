@@ -525,6 +525,13 @@ def message_history(variables, history, response):
     return "\n\n".join(part for part in parts if part)
 
 
+# DIAGNOSTIC ONLY (diag/store-judge-rubrics-verify): score with this file's
+# store-reply judge rubrics instead of the project's, in memory.
+SWAP_JUDGES = {c["config"]["config_key"]: c["variations"][0]["messages"] for c in AI_CONFIGS
+               if c["config"]["config_key"].removesuffix("-llama") in
+               ("togglewear-accuracy-judge", "togglewear-relevance-judge", "togglewear-coherence-judge")}
+
+
 def recording_handler(inner, result, rows, judge_view, thresholds):
     """Wrap the handler to show judges what the store shows them, and record judge scores.
 
@@ -568,6 +575,9 @@ def recording_handler(inner, result, rows, judge_view, thresholds):
             if generating is not None:
                 tool_calls[id(generating)] = []
                 swag_tools.CALLS.set(tool_calls[id(generating)])
+        swapped = thresholds.get(config.get("evaluationMetricKey", ""))
+        if judging and swapped and swapped[0] in SWAP_JUDGES:
+            config = {**config, "messages": SWAP_JUDGES[swapped[0]]}
         try:
             output = await inner(config, user_input, tool_handlers, variables, history)
         except Exception as error:
