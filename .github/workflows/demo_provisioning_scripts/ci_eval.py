@@ -213,14 +213,20 @@ def risk_points(metadata):
     else the signals its saved tool calls found, as a row saved from a trace
     has them (metadata.tool_calls). Added up as riskScore in lib/fraudAgent.ts
     does, at most 100, from each tool's last successful call, as the store
-    keeps them (lib/orderReviewTools.ts). None when the row has neither, or a
-    call's output isn't the signals the store's tools return.
+    keeps them (lib/orderReviewTools.ts). None when the row has neither, or
+    its metadata, tool calls or a call's output isn't what the store saves.
+    It never raises: Jev's handler reads every row's points before any row
+    runs, so one malformed row must leave only itself without points.
     """
-    metadata = metadata or {}
+    if not isinstance(metadata, dict):
+        return None
     if metadata.get("risk_points") is not None:
         return metadata["risk_points"]
+    calls = metadata.get("tool_calls")
+    if not isinstance(calls, list):
+        return None
     found = {}
-    for call in metadata.get("tool_calls") or []:
+    for call in calls:
         if not isinstance(call, dict) or call.get("name") not in SIGNAL_TOOLS or call.get("status") != "success":
             continue
         try:
@@ -230,7 +236,7 @@ def risk_points(metadata):
         signals = output.get("signals") if isinstance(output, dict) else None
         if not isinstance(signals, list) or not all(
                 isinstance(s, dict) and isinstance(s.get("points"), (int, float))
-                and not isinstance(s.get("points"), bool) for s in signals):
+                and not isinstance(s.get("points"), bool) and isfinite(s["points"]) for s in signals):
             return None
         found[call["name"]] = signals
     if len(found) < len(SIGNAL_TOOLS):
