@@ -202,11 +202,60 @@ def ungraded(name, row):
     return 1.0
 
 
+# The specialists whose tools find risk signals, and the thresholds the
+# points are held to (REVIEW_AT and DECLINE_AT in lib/fraudAgent.ts).
+SIGNAL_TOOLS = ("check-payment-risk", "check-shipping-address")
+REVIEW_AT, DECLINE_AT = 40, 70
+
+
+def risk_points(metadata):
+    """A row's total risk points: its risk_points, as every seed row has, or
+    else the signals its saved tool calls found, as a row saved from a trace
+    has them (metadata.tool_calls). Added up as riskScore in lib/fraudAgent.ts
+    does, at most 100, from each tool's last successful call, as the store
+    keeps them (lib/orderReviewTools.ts). None when the row has neither, or
+    its metadata, tool calls or a call's output isn't what the store saves.
+    It never raises: Jev's handler reads every row's points before any row
+    runs, so one malformed row must leave only itself without points.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    if metadata.get("risk_points") is not None:
+        return metadata["risk_points"]
+    calls = metadata.get("tool_calls")
+    if not isinstance(calls, list):
+        return None
+    found = {}
+    for call in calls:
+        if not isinstance(call, dict) or call.get("name") not in SIGNAL_TOOLS or call.get("status") != "success":
+            continue
+        try:
+            output = json.loads(call.get("output") or "")
+        except (TypeError, ValueError):
+            return None
+        signals = output.get("signals") if isinstance(output, dict) else None
+        if not isinstance(signals, list) or not all(
+                isinstance(s, dict) and isinstance(s.get("points"), (int, float))
+                and not isinstance(s.get("points"), bool) and isfinite(s["points"]) for s in signals):
+            return None
+        found[call["name"]] = signals
+    if len(found) < len(SIGNAL_TOOLS):
+        return None
+    return min(100, sum(s["points"] for signals in found.values() for s in signals))
+
+
+def decision_for(points):
+    """The decision the points call for, as decisionFor in lib/fraudAgent.ts."""
+    return "decline" if points >= DECLINE_AT else "review" if points >= REVIEW_AT else "approve"
+
+
 def score_decision(row, output):
     """decision_matches_points (code_checks.py) on a dataset row, with the
-    miss listed when the decision or the total is wrong."""
+    miss listed when the decision or the total is wrong. A row saved from a
+    trace has no expected_decision: it is the one its points call for."""
     metadata = row.metadata or {}
-    expected, points = metadata.get("expected_decision"), metadata.get("risk_points")
+    points = risk_points(metadata)
+    expected = metadata.get("expected_decision") or (None if points is None else decision_for(points))
     if expected is None or points is None:
         return ungraded("decision-matches-points", row)
     result = decision_matches_points(output, expected, points)
@@ -341,7 +390,9 @@ def statement_scorers(optimization_key):
 def _order_decision_view(row, answer, **_):
     # pages/api/order-review/index.ts adds the total, which the Decision
     # Policy judge reads from the last line.
-    points = row["metadata"]["risk_points"]
+    points = risk_points(row["metadata"])
+    if points is None:
+        raise KeyError("risk_points")  # recording_handler gives the judges the row's input as it is
     return f"{row['input']}\n\nRisk points the specialists' tools found: {points}.", answer
 
 
@@ -645,15 +696,17 @@ def jev_handler(variation, rows):
     The SDK hands the handler the variation's model and instructions but not
     model.custom, which holds Jev's options and threshold, so those come from
     demo_resources.py, as the rest of the variation does. The total points
-    are the row's risk_points, which the store's route adds up from the
+    are the row's risk_points (risk_points, from its saved tool calls for a
+    row saved from a trace), which the store's route adds up from the
     specialists' tools and the Decision Policy judge is shown too. Jev
     failing raises, which errors the row.
     """
-    points = {r["input"]: (r.get("metadata") or {}).get("risk_points") for r in rows}
+    points = {r["input"]: risk_points(r.get("metadata")) for r in rows}
 
     async def call(config, user_input=None, tool_handlers=None, variables=None, history=None):
         if points.get(user_input) is None:
-            raise RuntimeError("a row with no risk_points, which Jev is asked with")
+            raise RuntimeError("a row with no risk_points and no saved check-payment-risk and "
+                               "check-shipping-address calls to add them up from, which Jev is asked with")
         request = {"config": {"provider": {"name": "TypeSafe"},
                               "model": {"name": config["model"]["name"],
                                         "custom": variation["model"].get("custom", {})},
