@@ -527,7 +527,18 @@ def message_history(variables, history, response):
 
 # DIAGNOSTIC ONLY (diag/store-judge-rubrics-verify): score with this file's
 # store-reply judge rubrics instead of the project's, in memory.
-SWAP_JUDGES = {c["config"]["config_key"]: c["variations"][0]["messages"] for c in AI_CONFIGS
+def _fill_snippets(messages):
+    """The snippets filled in, as LaunchDarkly does when it serves the prompt."""
+    out = []
+    for m in messages:
+        text = m["content"]
+        for snip in PROMPT_SNIPPETS:
+            text = text.replace("{{snippet." + snip["key"] + "#1}}", snip["text"])
+        out.append({**m, "content": text})
+    return out
+
+
+SWAP_JUDGES = {c["config"]["config_key"]: _fill_snippets(c["variations"][0]["messages"]) for c in AI_CONFIGS
                if c["config"]["config_key"].removesuffix("-llama") in
                ("togglewear-accuracy-judge", "togglewear-relevance-judge", "togglewear-coherence-judge")}
 
