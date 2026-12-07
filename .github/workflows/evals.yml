@@ -228,7 +228,9 @@ jobs:
               label="pr-$PR_NUMBER-${SHA:0:7}"
               ;;
             schedule)
-              label="nightly-${SHA:0:7}"
+              # Main's commit stays the same from night to night until
+              # something merges, so the date tells the nights apart.
+              label="nightly-$(date -u +%Y%m%d)-${SHA:0:7}"
               ;;
           esac
           # Only main's runs update its baseline.
