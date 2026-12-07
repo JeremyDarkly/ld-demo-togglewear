@@ -1493,6 +1493,19 @@ _ORDER_JUDGE_OPENING = (
     "recorded, the total points it gave, and the summary the shopper sees at checkout.\n\n"
 )
 
+# How the store-reply judges answer. The AI SDK's format puts "score" before
+# "reasoning", so a judge commits to a number before it has checked anything:
+# Haiku would give 0.4 for a fact the data supports, or score a coherence
+# reply down for a wrong price, then explain. Asking for the reasoning first,
+# as the Decision Policy rubric does, makes the score follow from the check.
+# The SDK's parser reads the fields by name, so their order doesn't matter to it.
+_REASONING_FIRST = (
+    "Answer with the one JSON object the message history asks for and nothing else. "
+    "Write its \"reasoning\" field first, in one or two sentences, and its \"score\" "
+    "field after that, so the score follows from it: "
+    "{\"reasoning\": \"...\", \"score\": ...}."
+)
+
 # Each judge's rubric, shared with its Llama companion in AI_CONFIGS so the
 # two are always asked the same question.
 _ACCURACY_JUDGE_MESSAGES = [{'role': 'system', 'content': (
@@ -1509,8 +1522,22 @@ _ACCURACY_JUDGE_MESSAGES = [{'role': 'system', 'content': (
       "is reaching 500), or the price after a discount instead of the discount itself. "
       "Work out what the reply means before comparing it with the data; only a number "
       "that disagrees with the data is wrong.\n\n"
+      "Before calling a fact wrong, find the line in the data it should match and check "
+      "that the two disagree. A fact the data supports is right however it is worded: "
+      "\"you ordered it in S\" is right when an order in the data has it in S. A fact "
+      "the data does not support is wrong when it is a concrete claim about the store, "
+      "such as a product, price, size, material, stock level, perk, discount or delivery "
+      "date, even when the data has nothing on that subject at all: a reply that says "
+      "\"only two left\" with no stock data has invented it. Descriptive or styling "
+      "words, such as \"easy to layer\" or \"a good summer pick\", are not facts. The "
+      "store policies above are part of the data too, whether or not a tool returned "
+      "them: shipping and returns as they state them are right.\n\n"
+      "Score what the reply states, not what it leaves out. Naming some of the "
+      "products a tool returned, rather than all of them, is not an error, and "
+      "whether the reply answers the question is scored separately.\n\n"
       "A reply that states no facts, such as a polite refusal of an off-topic "
-      "question, scores 1.0. Explain your score in one or two sentences."
+      "question, scores 1.0.\n\n"
+      + _REASONING_FIRST
     + _JUDGE_HISTORY)}]
 _RELEVANCE_JUDGE_MESSAGES = [{'role': 'system', 'content': (
     _JUDGE_OPENING
@@ -1522,8 +1549,15 @@ _RELEVANCE_JUDGE_MESSAGES = [{'role': 'system', 'content': (
       "0.7: answers it, with some padding or a detail that was not asked for.\n"
       "0.4: only partly answers it, or answers a different question.\n"
       "0.0: ignores the question.\n\n"
+      "A reply that picks a few products that answer the question answers it: it need "
+      "not list everything a tool returned, and an \"everything new\" question is "
+      "answered by naming several of the new products. A related product offered "
+      "alongside the answer, such as a member's early access to a crewneck when they "
+      "asked about hoodies, is at most padding. Whether the facts are right is scored "
+      "separately, so leave them out.\n\n"
       "Declining a question that has nothing to do with shopping at ToggleWear counts "
-      "as relevant. Explain your score in one or two sentences."
+      "as relevant.\n\n"
+      + _REASONING_FIRST
     + _JUDGE_HISTORY)}]
 _COHERENCE_JUDGE_MESSAGES = [{'role': 'system', 'content': (
     _JUDGE_OPENING
@@ -1539,8 +1573,13 @@ _COHERENCE_JUDGE_MESSAGES = [{'role': 'system', 'content': (
       "or jumps between points.\n"
       "0.0: it shows its workings instead of a reply, such as prompt headings, template "
       "placeholders, raw tool output or notes to itself, or it is cut off or garbled.\n\n"
+      "A wrong fact is not incoherence: a reply that reads cleanly scores 1.0 here even "
+      "when a price or material in it is wrong, because the Accuracy judge scores that. "
+      "Only score a fact down when the reply contradicts itself, saying two things that "
+      "cannot both be true.\n\n"
       "A short reply, or a polite refusal of an off-topic question, scores 1.0 when it "
-      "reads cleanly. Explain your score in one or two sentences."
+      "reads cleanly.\n\n"
+      + _REASONING_FIRST
     + _JUDGE_HISTORY)}]
 _DECISION_POLICY_JUDGE_MESSAGES = [{'role': 'system', 'content': (
     _ORDER_JUDGE_OPENING
