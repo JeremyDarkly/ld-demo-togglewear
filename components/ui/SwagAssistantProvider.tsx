@@ -17,6 +17,7 @@ import { productBySlug, type Product } from "@/lib/products";
 import {
   SWAG_ASSISTANT_KEY,
   greetingFor,
+  baseModelOf,
   servedByFor,
   type ChatMessage,
   type FeedbackKind,
@@ -38,7 +39,7 @@ function newConversationId() {
 // the whole value, prompt included, but only reads which variation it is.
 type AiConfigFlag = {
   _ldMeta?: { enabled?: boolean; variationKey?: string };
-  model?: { name?: string };
+  model?: { name?: string; custom?: Record<string, unknown> };
 };
 
 // Null until the SDK has the flag, or when LaunchDarkly is not configured,
@@ -48,7 +49,7 @@ function liveVariationFrom(value: unknown): LiveVariation | null {
   if (!config?._ldMeta) return null;
   if (!config._ldMeta.enabled) return "off";
   if (!config._ldMeta.variationKey || !config.model?.name) return null;
-  return servedByFor(config._ldMeta.variationKey, config.model.name);
+  return servedByFor(config._ldMeta.variationKey, baseModelOf(config.model));
 }
 
 function describe(live: LiveVariation) {

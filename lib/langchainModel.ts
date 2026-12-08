@@ -31,16 +31,59 @@ export async function langChainModel(config: AiConfigRep): Promise<BaseChatModel
   delete parameters.tools;
   return (await initChatModel(config.model?.name ?? "", {
     ...parameters,
+    ...(isAzureFoundry(config) && azureFoundryClient()),
     modelProvider: langChainProvider(config),
   })) as unknown as BaseChatModel;
 }
 
+// Azure AI Foundry is in no catalog, so its model config is the project's
+// own, with the free-text provider "Azure AI Foundry" (demo_resources.py);
+// the other names are ones a hand-made model config might use. Its model
+// name is the Foundry deployment's name, not the model's.
+const AZURE_FOUNDRY_PROVIDERS = new Set(["azure ai foundry", "azure", "azure openai", "foundry"]);
+
+export function isAzureFoundry(config: Pick<AiConfigRep, "provider">): boolean {
+  return AZURE_FOUNDRY_PROVIDERS.has((config.provider?.name ?? "").toLowerCase());
+}
+
+// A Foundry resource serves every deployment, OpenAI's models and others'
+// alike, on its OpenAI-compatible v1 route, which needs no api-version, so
+// LangChain's OpenAI model reaches it with the resource's key. The endpoint
+// can be pasted from the portal as a full request URL, so only its scheme
+// and host are kept.
+export function azureFoundryBaseUrl(endpoint: string): string {
+  let url: URL;
+  try {
+    url = new URL(endpoint.trim());
+  } catch {
+    throw new Error(`AZURE_FOUNDRY_ENDPOINT is not a URL: ${JSON.stringify(endpoint)}`);
+  }
+  return `${url.protocol}//${url.host}/openai/v1/`;
+}
+
+function azureFoundryClient() {
+  const endpoint = process.env.AZURE_FOUNDRY_ENDPOINT;
+  const apiKey = process.env.AZURE_FOUNDRY_API_KEY;
+  if (!endpoint || !apiKey) {
+    const missing = [!endpoint && "AZURE_FOUNDRY_ENDPOINT", !apiKey && "AZURE_FOUNDRY_API_KEY"].filter(Boolean);
+    throw new Error(
+      `An Azure AI Foundry variation needs AZURE_FOUNDRY_ENDPOINT and AZURE_FOUNDRY_API_KEY, and ${missing.join(" and ")} ` +
+        `${missing.length > 1 ? "are" : "is"} not set`,
+    );
+  }
+  // Chat Completions rather than the Responses API, which only some of the
+  // models Foundry serves take.
+  return { apiKey, configuration: { baseURL: azureFoundryBaseUrl(endpoint) }, useResponsesApi: false };
+}
+
 // LaunchDarkly's model catalog names some providers for people to read, and
 // a variation's provider is its model config's: "Fireworks AI", which
-// LangChain knows as "fireworks". Bedrock's is already LangChain's id.
+// LangChain knows as "fireworks". Bedrock's is already LangChain's id, and
+// a Foundry deployment is reached with LangChain's OpenAI model.
 const LANGCHAIN_PROVIDERS: Record<string, string> = { "fireworks ai": "fireworks" };
 
 export function langChainProvider(config: Pick<AiConfigRep, "provider">): string {
+  if (isAzureFoundry(config)) return "openai";
   const name = (config.provider?.name ?? "").toLowerCase();
   return LANGCHAIN_PROVIDERS[name] ?? name;
 }
@@ -48,10 +91,12 @@ export function langChainProvider(config: Pick<AiConfigRep, "provider">): string
 // Who serves the model, as the OpenTelemetry generative AI conventions name
 // it, for the conversation trace (lib/llmTrace.ts). The conventions list
 // Bedrock as aws.bedrock and have no name for Fireworks, so it goes by
-// LangChain's.
+// LangChain's. A Foundry deployment is called on the Azure OpenAI v1 API,
+// which they name azure.ai.openai, whichever company's model it runs.
 const TELEMETRY_PROVIDERS: Record<string, string> = { bedrock: "aws.bedrock" };
 
 export function telemetryProvider(config: Pick<AiConfigRep, "provider">): string {
+  if (isAzureFoundry(config)) return "azure.ai.openai";
   const provider = langChainProvider(config);
   return TELEMETRY_PROVIDERS[provider] ?? provider;
 }

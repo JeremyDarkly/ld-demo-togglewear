@@ -75,7 +75,9 @@ function replyMessage(response: AIMessage): Message {
 export type AgentRun = {
   // One model call. input is what is new to the model on this call; the
   // earlier turns are already in the conversation. provider is who serves
-  // the model, as OpenTelemetry names it, when it is not Bedrock. A
+  // the model, as OpenTelemetry names it, when it is not Bedrock. shown is
+  // the model the activity feed names, when model is a deployment's name
+  // rather than the model's (baseModelOf in lib/swagAssistant.ts). A
   // response a content filter withheld is thrown as ContentFiltered, with
   // the tokens every call in the run has spent so far.
   modelCall: (
@@ -83,6 +85,7 @@ export type AgentRun = {
     input: string[],
     call: () => Promise<{ response: AIMessage; usage?: TokenUsage; output?: string }>,
     provider?: string,
+    shown?: string,
   ) => Promise<AIMessage>;
   tool: (call: { id?: string; name: string; args: unknown }, run: () => Promise<string>) => Promise<string>;
   // The answer, and the end of the run. With judges, their scores can still
@@ -132,7 +135,7 @@ export function startAgentRun(
   };
 
   return {
-    async modelCall(model, input, call, provider = PROVIDER) {
+    async modelCall(model, input, call, provider = PROVIDER, shown = model) {
       const span = tracer.startSpan(
         `chat ${model}`,
         {
@@ -163,7 +166,7 @@ export function startAgentRun(
           }
           throw new ContentFiltered(filtered, textOf(response), { ...spent });
         }
-        const modelName = servedByFor("", model).model;
+        const modelName = servedByFor("", shown).model;
         recordActivity({
           kind: "model",
           title: `${agentName} called ${modelName}`,
@@ -189,7 +192,7 @@ export function startAgentRun(
         span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
         recordActivity({
           kind: "error",
-          title: `${agentName}'s call to ${servedByFor("", model).model} failed`,
+          title: `${agentName}'s call to ${servedByFor("", shown).model} failed`,
           detail: `${(err as Error).name}: ${(err as Error).message}`.slice(0, 600),
         });
         throw err;
