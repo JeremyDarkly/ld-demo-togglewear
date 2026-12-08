@@ -59,6 +59,16 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
   };
 }
 
+// The model a variation runs, for servedByFor. A variation on an Azure AI
+// Foundry model config names a deployment, such as "my-deployment-01",
+// rather than a model, so the model config says which model the deployment
+// runs as the custom parameter baseModel, which LaunchDarkly hands over as
+// the variation's model.custom.
+export function baseModelOf(model: { name?: string; custom?: Record<string, unknown> } | undefined): string {
+  const base = model?.custom?.baseModel;
+  return typeof base === "string" && base.trim() ? base.trim() : (model?.name ?? "");
+}
+
 // What the panel header shows: the variation serving this shopper right now,
 // read from the AI Config's flag in the browser so it follows a targeting
 // change within a second, or that the config is off.

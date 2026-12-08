@@ -43,6 +43,7 @@ import { productBySlug } from "@/lib/products";
 import { TIER_LABELS, isGuest, shopperById } from "@/lib/shopper";
 import {
   SWAG_ASSISTANT_KEY,
+  baseModelOf,
   replyTo,
   servedByFor,
   type SwagAssistantReply,
@@ -173,6 +174,7 @@ export async function converse(
         return { response, usage: usageOf(response) };
       },
       telemetryProvider(config),
+      baseModelOf(config.model),
     );
     addUsage(tokens, usageOf(response));
     messages.push(response);
@@ -337,7 +339,9 @@ async function handler(
     const modelName = inspected.config.model.name;
     const tools = swagAssistantTools(context);
     const client = await getServerClient();
-    const served = servedByFor(variationKey, modelName);
+    // A Foundry variation's model name is its deployment's, so the header
+    // names the model the deployment runs.
+    const served = servedByFor(variationKey, baseModelOf(inspected.config.model));
     const attributes = {
       "ai.config.key": CONFIG_KEY,
       "ai.config.variation": variationKey,

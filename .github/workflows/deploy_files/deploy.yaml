@@ -39,7 +39,8 @@ spec:
           # Nothing the server reads is in the image. The keys come from the
           # Secret the workflow writes just before this is applied
           # (LD_SDK_KEY, LD_RESET_TOKEN, DEMO_API_SECRET, TYPESAFE_API_KEY,
-          # FIREWORKS_API_KEY); the rest is plain.
+          # FIREWORKS_API_KEY, AZURE_FOUNDRY_ENDPOINT, AZURE_FOUNDRY_API_KEY);
+          # the rest is plain.
           envFrom:
             - secretRef:
                 name: ld-demo-togglewear-secrets

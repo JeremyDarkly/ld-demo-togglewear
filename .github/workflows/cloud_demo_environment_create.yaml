@@ -27,6 +27,12 @@ env:
   LD_PROJECT_KEY: ${{ github.event.inputs.name }}-togglewear
   LD_API_KEY: ${{ secrets.LD_EAP_API_KEY }}
   EKS_POD_IDENTITY_ROLE_ARN: ${{ secrets.EKS_POD_IDENTITY_ROLE_ARN }}
+  # Optional. With AZURE_FOUNDRY_DEPLOYMENT, the project gets an Azure AI
+  # Foundry model config on that deployment and the Swag Assistant an
+  # azure-foundry variation (demo_resources.py); without it, neither. Here
+  # rather than on one step, since check_build.py has to expect the same.
+  AZURE_FOUNDRY_DEPLOYMENT: ${{ secrets.AZURE_FOUNDRY_DEPLOYMENT }}
+  AZURE_FOUNDRY_BASE_MODEL: ${{ secrets.AZURE_FOUNDRY_BASE_MODEL }}
 
 jobs:
 
@@ -171,11 +177,15 @@ jobs:
       # decisions fail and the review falls back to the store's own rules.
       # FIREWORKS_API_KEY is optional too: only the Swag Assistant's
       # fireworks-glm-flash variation uses it, and without it that variation's
-      # replies fail and the chat says it could not answer.
+      # replies fail and the chat says it could not answer. So are
+      # AZURE_FOUNDRY_ENDPOINT and AZURE_FOUNDRY_API_KEY, for its
+      # azure-foundry variation, the same way.
       - name: Write the store's Secret
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          AZURE_FOUNDRY_ENDPOINT: ${{ secrets.AZURE_FOUNDRY_ENDPOINT }}
+          AZURE_FOUNDRY_API_KEY: ${{ secrets.AZURE_FOUNDRY_API_KEY }}
         run: |
           kubectl create secret generic ld-demo-togglewear-secrets -n "$DEMO_NAMESPACE" \
             --from-literal=LD_SDK_KEY="$LD_SDK_KEY" \
@@ -183,6 +193,8 @@ jobs:
             --from-literal=DEMO_API_SECRET="$DEMO_API_SECRET" \
             --from-literal=TYPESAFE_API_KEY="$TYPESAFE_API_KEY" \
             --from-literal=FIREWORKS_API_KEY="$FIREWORKS_API_KEY" \
+            --from-literal=AZURE_FOUNDRY_ENDPOINT="$AZURE_FOUNDRY_ENDPOINT" \
+            --from-literal=AZURE_FOUNDRY_API_KEY="$AZURE_FOUNDRY_API_KEY" \
             --dry-run=client -o yaml | kubectl apply -f -
 
       - name: Applying deploy file to Kubernetes

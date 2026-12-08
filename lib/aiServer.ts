@@ -22,6 +22,9 @@ import "@langchain/aws";
 // The same for Fireworks, which a variation on a Fireworks model config
 // runs on. It reads its key from FIREWORKS_API_KEY.
 import "@langchain/fireworks";
+// And for LangChain's OpenAI model, which a variation on an Azure AI Foundry
+// model config runs on (lib/langchainModel.ts).
+import "@langchain/openai";
 import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";

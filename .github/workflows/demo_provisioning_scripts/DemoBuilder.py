@@ -35,6 +35,7 @@ from demo_resources import (
     AI_CONFIGS,
     AGENT_CONFIGS,
     AGENT_GRAPHS,
+    MODEL_CONFIGS,
     DATASETS,
     PLAYGROUNDS,
     AGENT_OPTIMIZATIONS,
@@ -262,7 +263,8 @@ class DemoBuilder:
 
     # Create the prompt snippets, tools and AI Configs (definitions live in
     # the PROMPT_SNIPPETS, AI_TOOLS and AI_CONFIGS tables above). The models
-    # are LaunchDarkly's built-in ones, so there are none to create.
+    # are LaunchDarkly's built-in ones, except those in MODEL_CONFIGS, which
+    # no catalog has.
     def create_ai_configs(self):
         if not self.segments_created:
             print("Error: Segments not created")
@@ -286,12 +288,29 @@ class DemoBuilder:
                 tool_versions[spec["tool_key"]] = 1
         print("Done")
 
+        # Before the AI Configs, since a variation names its model config. A
+        # variation on one that could not be created is left out, rather
+        # than saved on a model LaunchDarkly does not have.
+        print("Creating custom model configs...")
+        missing_models = set()
+        for spec in MODEL_CONFIGS:
+            if not self.ldproject.create_custom_model_config(**spec):
+                missing_models.add(spec["model_key"])
+        if not MODEL_CONFIGS:
+            print("  AZURE_FOUNDRY_DEPLOYMENT is not set, so the Swag Assistant has no "
+                  "azure-foundry variation")
+        print("Done")
+
         print("Creating AI Configs...")
         for spec in AI_CONFIGS + AGENT_CONFIGS:
             key = spec["config"]["config_key"]
             env = spec["environment"]
             self.ldproject.create_ai_config(**spec["config"])
             for variation in spec["variations"]:
+                if variation["ai_model_config_key"] in missing_models:
+                    print(f"  {key}: {variation['ai_config_version_key']} not created, since its model "
+                          f"config {variation['ai_model_config_key']} could not be")
+                    continue
                 self.ldproject.create_ai_config_versions(key, **variation)
                 variation_key = variation["ai_config_version_key"]
                 if spec.get("tools"):

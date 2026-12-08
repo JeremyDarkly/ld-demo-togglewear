@@ -18,8 +18,12 @@ import sys
 
 from dotenv import load_dotenv
 
-import LDPlatform
-from demo_resources import (
+# Before demo_resources.py is imported, which reads AZURE_FOUNDRY_DEPLOYMENT
+# when it builds its tables.
+load_dotenv()
+
+import LDPlatform  # noqa: E402
+from demo_resources import (  # noqa: E402
     AGENT_CONFIGS,
     AGENT_GRAPHS,
     AGENT_OPTIMIZATIONS,
@@ -35,8 +39,6 @@ from demo_resources import (
     PROMPT_SNIPPETS,
     SEGMENTS,
 )
-
-load_dotenv()
 
 BASE = "https://app.launchdarkly.com"
 # The segments list refuses more than 50 a page.
