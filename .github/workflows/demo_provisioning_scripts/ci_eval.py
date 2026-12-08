@@ -71,6 +71,12 @@ from datetime import UTC, datetime
 from math import isfinite
 
 from dotenv import load_dotenv
+
+# Before demo_resources.py is imported, which reads AZURE_FOUNDRY_DEPLOYMENT
+# when it builds its tables.
+HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, "..", "..", "..", ".env"))
+
 from langchain_aws import ChatBedrockConverse
 from launchdarkly_ai_langchain_agents import create_langchain_agents_handler
 from launchdarkly_ai_langchain_messages import create_langchain_messages_handler
@@ -85,9 +91,6 @@ from langchain_core.messages import HumanMessage, SystemMessage
 import swag_tools
 from demo_resources import (AGENT_CONFIGS, AZURE_FOUNDRY_VARIATION, AGENT_OPTIMIZATIONS, AI_CONFIGS, CI_EVALS, DATASETS, JUDGE_COMPANIONS,
                             PROMPT_SNIPPETS)
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(HERE, "..", "..", "..", ".env"))
 
 # LaunchDarkly fills {{snippet.<key>#<version>}} in when it serves a config,
 # but the SDK's own templates don't match a key with a dash or a version, so a
@@ -662,7 +665,8 @@ def azure_foundry_base_url(endpoint):
     """The Foundry resource's v1 route, from its endpoint or any URL on it."""
     parts = urlsplit(endpoint.strip())
     if not parts.scheme or not parts.netloc:
-        raise SystemExit(f"error: AZURE_FOUNDRY_ENDPOINT is not a URL: {endpoint!r}")
+        # Not SystemExit, so the target fails on its own and the others still run.
+        raise ValueError(f"AZURE_FOUNDRY_ENDPOINT is not a URL: {endpoint!r}")
     return f"{parts.scheme}://{parts.netloc}/openai/v1/"
 
 
