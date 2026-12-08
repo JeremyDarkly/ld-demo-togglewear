@@ -16,6 +16,7 @@ It replaces ToggleBank (ld-core-demo) as the core demo. Where ToggleBank covers 
   - [The shoppers](#the-shoppers)
   - [Flags](#flags)
   - [AI Configs and agents](#ai-configs-and-agents)
+  - [Serving from Azure AI Foundry](#serving-from-azure-ai-foundry)
   - [The demo generator (Cmd+K)](#the-demo-generator-cmdk)
   - [Observability](#observability)
   - [Developer toolbar](#developer-toolbar)
@@ -186,6 +187,27 @@ Each also has a companion with the same rubric on Llama 4 Maverick, such as `tog
 
 Playgrounds can't call Bedrock, so they run Nova 2 Lite as GPT-6 Luna instead. The Claude rows run on the account's Anthropic connection.
 
+### Serving from Azure AI Foundry
+
+The Swag Assistant can also answer from a model deployed in Azure AI Foundry, so targeting can move shoppers between Bedrock and Azure with no redeploy. It is off unless the build is given a deployment: without the variables below, the project has no Azure model config or variation, and the store and the evals run as before.
+
+**In Azure**, deploy a chat model with tool calling in a Foundry (or Azure OpenAI) resource. The store calls it on the resource's OpenAI-compatible v1 route, `https://<resource>/openai/v1/`, which serves OpenAI's models and other providers' alike. Use a model that is not an OpenAI reasoning model, or give the deployment the model's own name (such as `o4-mini` or `gpt-5-mini`): LangChain only knows to send such a model `max_completion_tokens` from its name, and Azure rejects `max_tokens` for it.
+
+**Secrets**, in the repository's Actions secrets (and in the `evals` environment for the offline evals). All are optional:
+
+| Secret | What it is |
+|---|---|
+| `AZURE_FOUNDRY_DEPLOYMENT` | The deployment's name. With it, the build creates a project model config with provider `Azure AI Foundry` on that deployment, and the Swag Assistant's **Standard on Azure AI Foundry** (`azure-foundry`) variation: Standard's prompt, tools and judges on that model |
+| `AZURE_FOUNDRY_BASE_MODEL` | The model the deployment runs, such as `gpt-4.1-mini`. Stored as the model config's `baseModel`, which the chat header and the activity feed show instead of the deployment's name |
+| `AZURE_FOUNDRY_ENDPOINT` | The resource's endpoint. A full request URL copied from the portal works too; only its scheme and host are used |
+| `AZURE_FOUNDRY_API_KEY` | The resource's key |
+
+The build reads the first two, and the store reads the last two from its Secret. Without the endpoint and key, the variation's replies fail with an error naming them, and the chat says it could not answer. The model config's price is an estimate (GPT-4.1 mini's); change it in LaunchDarkly to the deployment's model for a true cost on the Monitoring tab. Its calls are traced with the provider `azure.ai.openai`. A reply Azure's content filter withholds (`finish_reason: content_filter`) is recorded as **AI Content Filtered**, as a Bedrock guardrail's is; a question Azure filters before the model sees it comes back as an HTTP 400 and is recorded as a failed generation.
+
+**To demo:** no rule serves the variation. In the Swag Assistant's targeting, add a rule that serves **Standard on Azure AI Foundry** to one shopper (for example the user `key` `alex-rivera`), or roll it out to a percentage of the default rule, then open the chat as that shopper. The header names the base model, and the Monitoring tab shows the variation's duration, tokens, cost and judge scores next to Bedrock's.
+
+**Offline evals:** run the **Offline Evals** workflow with config `swag-assistant` and variation `azure-foundry`, or `python ci_eval.py --config swag-assistant --variation azure-foundry`. The variation runs on Azure and the judges on Bedrock; without the endpoint, key and deployment it is skipped and the summary says which are missing.
+
 ### The demo generator (Cmd+K)
 
 Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It plays the part of ToggleWear's services and visitors for the stories that happen behind the store rather than on a page. Each entry says what it does, what to set up before starting it and when it stops.
@@ -276,6 +298,7 @@ Create `.env.local` in the repo root:
 | `DEMO_API_SECRET` | Optional in `next dev`, required by `next start`: the key the browser sends to the AI and demo routes (see [Security](#security)). Any string will do locally |
 | `AWS_REGION` | Optional. Defaults to `us-east-1` |
 | `TYPESAFE_API_KEY` | Optional. TypeSafe's API key, for the Order Decision agent's Jev variation and the Jev judge (see [AI Configs and agents](#ai-configs-and-agents)). Without it, that variation's decisions fail and the review falls back to the store's own rules, and the Jev judge records an error and leaves the LLM judges to score |
+| `AZURE_FOUNDRY_ENDPOINT` and `AZURE_FOUNDRY_API_KEY` | Optional. The Azure AI Foundry resource and its key, for the Swag Assistant's `azure-foundry` variation (see [Serving from Azure AI Foundry](#serving-from-azure-ai-foundry)) |
 
 Then:
 
@@ -298,6 +321,7 @@ npm run start    # serve the production build
 | `DEMO_USER` | Your username. The project's owner email and name are built from it |
 | `LD_SDK_KEY` | The project's server-side SDK key, for `run_optimization.py` |
 | `LD_API_KEY_USER` | Optional, unused by the current build |
+| `AZURE_FOUNDRY_DEPLOYMENT` and `AZURE_FOUNDRY_BASE_MODEL` | Optional. The Azure AI Foundry deployment, and the model it runs, for the Swag Assistant's `azure-foundry` variation |
 
 ```bash
 cd .github/workflows/demo_provisioning_scripts

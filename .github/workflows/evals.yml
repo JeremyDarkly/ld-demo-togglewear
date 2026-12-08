@@ -43,6 +43,12 @@ name: Offline Evals
 #   FIREWORKS_API_KEY    secret    Fireworks' key, for the Swag Assistant's
 #                                  fireworks-glm-flash variation, which is
 #                                  skipped without it
+#   AZURE_FOUNDRY_ENDPOINT, AZURE_FOUNDRY_API_KEY, AZURE_FOUNDRY_DEPLOYMENT,
+#   AZURE_FOUNDRY_BASE_MODEL
+#                        secrets   the Azure AI Foundry resource, its key and
+#                                  the deployment, for the Swag Assistant's
+#                                  azure-foundry variation, which is skipped
+#                                  without the first three
 #   LD_PROJECT_KEY       variable  the demo project's key
 #
 # Never LD_EAP_API_KEY or AWS_ACCESS_KEY here: they build and delete
@@ -143,6 +149,13 @@ jobs:
       # Fireworks' key, for the Swag Assistant's fireworks-glm-flash. Empty
       # when the secret isn't set, and that variation is skipped.
       FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+      # Azure AI Foundry, for the Swag Assistant's azure-foundry, as the build
+      # workflows pass it. Empty when the secrets aren't set, and that
+      # variation is skipped.
+      AZURE_FOUNDRY_ENDPOINT: ${{ secrets.AZURE_FOUNDRY_ENDPOINT }}
+      AZURE_FOUNDRY_API_KEY: ${{ secrets.AZURE_FOUNDRY_API_KEY }}
+      AZURE_FOUNDRY_DEPLOYMENT: ${{ secrets.AZURE_FOUNDRY_DEPLOYMENT }}
+      AZURE_FOUNDRY_BASE_MODEL: ${{ secrets.AZURE_FOUNDRY_BASE_MODEL }}
       LD_PROJECT_KEY: ${{ vars.LD_PROJECT_KEY }}
       AWS_REGION: us-east-1
       SCRIPTS: .github/workflows/demo_provisioning_scripts

@@ -14,7 +14,11 @@ recorded. A variation on a TypeSafe model config is Jev, which is asked
 through the store's own client instead of Bedrock (jev_handler), with
 TYPESAFE_API_KEY; without the key it is skipped, and the summary says so.
 A variation on a Fireworks model config runs on Fireworks (chat_model), with
-FIREWORKS_API_KEY, and is skipped the same way without it. --dataset runs on
+FIREWORKS_API_KEY, and is skipped the same way without it. One on an Azure AI
+Foundry model config, the Swag Assistant's azure-foundry, runs on Azure with
+AZURE_FOUNDRY_ENDPOINT and AZURE_FOUNDRY_API_KEY, and is skipped without
+them or without AZURE_FOUNDRY_DEPLOYMENT, which demo_resources.py defines it
+by. --dataset runs on
 another dataset in the Library, by its key, in place of the one DATASETS
 gives the targets it belongs to, such as one made of promoted traces.
 The variation's model, parameters and prompt come from
@@ -61,6 +65,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from math import isfinite
@@ -78,7 +83,7 @@ from code_checks import (SIGNAL_POINTS, answer_of, case_note_covers_the_case, de
 from langchain_core.messages import HumanMessage, SystemMessage
 
 import swag_tools
-from demo_resources import (AGENT_CONFIGS, AGENT_OPTIMIZATIONS, AI_CONFIGS, CI_EVALS, DATASETS, JUDGE_COMPANIONS,
+from demo_resources import (AGENT_CONFIGS, AZURE_FOUNDRY_VARIATION, AGENT_OPTIMIZATIONS, AI_CONFIGS, CI_EVALS, DATASETS, JUDGE_COMPANIONS,
                             PROMPT_SNIPPETS)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -635,16 +640,46 @@ def is_fireworks(spec):
     return bool(spec) and spec.get("ai_model_config_key", "").startswith("Fireworks")
 
 
+# A variation on the project's Azure AI Foundry model config runs on the
+# Foundry resource's OpenAI-compatible v1 route, as in the store
+# (lib/langchainModel.ts): LangChain's OpenAI model, with the deployment's
+# name as the model, which takes the same parameter names again. The
+# endpoint can be a request URL pasted from the portal, so only its scheme
+# and host are kept.
+AZURE_FOUNDRY_PROVIDERS = {"azure ai foundry", "azure", "azure openai", "foundry"}
+AZURE_FOUNDRY_ENV = ("AZURE_FOUNDRY_ENDPOINT", "AZURE_FOUNDRY_API_KEY", "AZURE_FOUNDRY_DEPLOYMENT")
+
+
+def is_azure_foundry(variation_key, spec):
+    """Whether the variation is on an Azure AI Foundry model config. Without
+    AZURE_FOUNDRY_DEPLOYMENT, demo_resources.py has no such variation, so
+    the key says so."""
+    return variation_key == AZURE_FOUNDRY_VARIATION or (
+        bool(spec) and spec.get("ai_model_config_key", "").startswith("Azure-AI-Foundry."))
+
+
+def azure_foundry_base_url(endpoint):
+    """The Foundry resource's v1 route, from its endpoint or any URL on it."""
+    parts = urlsplit(endpoint.strip())
+    if not parts.scheme or not parts.netloc:
+        raise SystemExit(f"error: AZURE_FOUNDRY_ENDPOINT is not a URL: {endpoint!r}")
+    return f"{parts.scheme}://{parts.netloc}/openai/v1/"
+
+
 def chat_model(invocation):
-    """bedrock_model, or Fireworks' model for a variation LaunchDarkly serves from Fireworks."""
-    if ((invocation.get("provider") or {}).get("name") or "").lower() not in FIREWORKS_PROVIDERS:
+    """bedrock_model, or the model for a variation LaunchDarkly serves from Fireworks or Azure AI Foundry."""
+    provider = ((invocation.get("provider") or {}).get("name") or "").lower()
+    model = invocation.get("model") or {}
+    parameters = {BEDROCK_PARAMETERS[k]: v for k, v in (model.get("parameters") or {}).items()
+                  if k in BEDROCK_PARAMETERS and v is not None}
+    if provider in AZURE_FOUNDRY_PROVIDERS:
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(model=model["name"], base_url=azure_foundry_base_url(os.environ["AZURE_FOUNDRY_ENDPOINT"]),
+                          api_key=os.environ["AZURE_FOUNDRY_API_KEY"], use_responses_api=False, **parameters)
+    if provider not in FIREWORKS_PROVIDERS:
         return bedrock_model(invocation)
     from langchain_fireworks import ChatFireworks
-    model = invocation.get("model") or {}
-    parameters = model.get("parameters") or {}
-    return ChatFireworks(
-        model=model["name"],
-        **{BEDROCK_PARAMETERS[k]: v for k, v in parameters.items() if k in BEDROCK_PARAMETERS and v is not None})
+    return ChatFireworks(model=model["name"], **parameters)
 
 
 def agent_handler(llm):
@@ -1450,6 +1485,12 @@ async def main(args):
                 result = Result(target["config"], variation, target["dataset"],
                                 skipped="FIREWORKS_API_KEY is empty, so Fireworks can't be called. Set it "
                                         "to evaluate this variation.")
+                print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
+            elif is_azure_foundry(variation, spec) and not all(os.getenv(k) for k in AZURE_FOUNDRY_ENV):
+                missing = ", ".join(k for k in AZURE_FOUNDRY_ENV if not os.getenv(k))
+                result = Result(target["config"], variation, target["dataset"],
+                                skipped=f"{missing} {'is' if ',' not in missing else 'are'} empty, so Azure AI "
+                                        "Foundry can't be called. Set them to evaluate this variation.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
             else:
                 result = await run_target(evals, target, variation, args)

@@ -1137,6 +1137,11 @@ class LDPlatform:
         model_id is the model name handed to the provider, and defaults to the
         key. It needs to differ when the provider's name for the model has a
         character a key cannot, such as the colon in a Bedrock model id.
+
+        Returns whether the model config exists afterwards, one this project
+        already had included, so a variation that names it is only created
+        when it can be: LaunchDarkly would otherwise save a variation on a
+        model it does not have.
         """
         payload = {
             "name": model_name,
@@ -1146,42 +1151,38 @@ class LDPlatform:
             "provider": provider,
             "params": params or {},
             "customParams": custom_params or {},
-            "tags": tags or ["custom-model", "financial-ai"],
+            "tags": tags or ["custom-model", "togglewear"],
             "costPerInputToken": cost_per_input_token,
             "costPerOutputToken": cost_per_output_token
         }
-        
+
         headers = {
             "Content-Type": "application/json",
             "Authorization": self.api_key,
             "LD-API-Version": "beta",
         }
-        
+
         response = self.getrequest(
             "POST",
             f"https://app.launchdarkly.com/api/v2/projects/{self.project_key}/ai-configs/model-configs",
             json=payload,
             headers=headers,
         )
-        
-        # Add better error handling for JSON parsing
-        if response.text.strip():
-            try:
-                data = json.loads(response.text)
-                if "message" in data:
-                    print(f"Error creating custom model config {model_name}: {data['message']}")
-                else:
-                    print(f"Successfully created custom model config: {model_name}")
-            except json.JSONDecodeError as e:
-                print(f"JSON decode error for model {model_name}: {e}")
-                print(f"Response status: {response.status_code}")
-                print(f"Response text: {response.text[:500]}...")
-        else:
-            print(f"Empty response received for model config {model_name}")
-            
-        return response
-    
-    
+
+        if response.status_code == 409:
+            print(f"Custom model config {model_name} already exists")
+            return True
+        if response.ok:
+            print(f"Successfully created custom model config: {model_name}")
+            return True
+        try:
+            message = json.loads(response.text).get("message") or response.text[:500]
+        except (json.JSONDecodeError, AttributeError):
+            message = response.text[:500] or "empty response"
+        print(f"Error creating custom model config {model_name} (HTTP {response.status_code}): {message}")
+        return False
+
+
     ##################################################
     # Create a segment
     ##################################################

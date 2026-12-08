@@ -13,6 +13,8 @@ Tables:
     EXPERIMENTS     -> toggled flag, metrics, create_experiment kwargs
     PROMPT_SNIPPETS -> LDPlatform.create_snippet(**spec)
     AI_TOOLS        -> LDPlatform.create_ai_tool(**spec)
+    MODEL_CONFIGS   -> LDPlatform.create_custom_model_config(**spec), before
+                       the AI Configs whose variations name them
     AI_CONFIGS      -> create_ai_config(**spec["config"]), its variations,
                        tools, judges, targeting, then switched on
     RELEASE_PLANS, FLAG_RELEASE_PLANS, RELEASE_DEMO_FLAGS
@@ -39,6 +41,9 @@ the end.  The flag keys carry no number, so renumbering never touches the app.
 PIPELINE_FLAGS is gone outright: LaunchDarkly has deprecated release
 pipelines, so there is nothing for that table to build.
 """
+
+import os
+import re
 
 # ==========================================================================
 # Resource definition tables
@@ -1642,10 +1647,42 @@ _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
 # The store reads its key from FIREWORKS_API_KEY.
 _GLM_FLASH = 'Fireworks-AI.accounts-fireworks-models-glm-5p3-flash-912fb770'
 _GLM_FLASH_ID = 'accounts/fireworks/models/glm-5p3-flash'
+# A model deployed in Azure AI Foundry, which no catalog has, so it is the
+# project's own model config (MODEL_CONFIGS), with the free-text provider
+# "Azure AI Foundry", made only when AZURE_FOUNDRY_DEPLOYMENT names the
+# deployment; without it the build has no Azure model config or variation.
+# The model config's id, the model name a variation hands Azure, is the
+# deployment's name, and its baseModel, from AZURE_FOUNDRY_BASE_MODEL, is
+# the model the deployment runs, which the chat header shows instead
+# (lib/swagAssistant.ts). The store reaches it on the resource's v1 route
+# with AZURE_FOUNDRY_ENDPOINT and AZURE_FOUNDRY_API_KEY
+# (lib/langchainModel.ts). A key is Provider.model-id, so the deployment's
+# name goes in with anything a key cannot hold made a hyphen.
+_AZURE_FOUNDRY_ID = os.getenv('AZURE_FOUNDRY_DEPLOYMENT', '').strip()
+_AZURE_FOUNDRY_BASE_MODEL = os.getenv('AZURE_FOUNDRY_BASE_MODEL', '').strip()
+_AZURE_FOUNDRY = 'Azure-AI-Foundry.' + re.sub(r'[^A-Za-z0-9._-]', '-', _AZURE_FOUNDRY_ID)
+AZURE_FOUNDRY_VARIATION = 'azure-foundry'
 # Jev, TypeSafe's decision model: an Order Decision variation and the Jev
 # judge. Asked by the store itself (lib/jev.ts), not through Bedrock.
 _JEV = 'TypeSafe.jev-1.14.0'
 _JEV_ID = 'jev-1.14.0'
+
+# The project's own model configs, for models no catalog has: only the Azure
+# AI Foundry deployment above, and none without AZURE_FOUNDRY_DEPLOYMENT. A
+# variation on one is created only once it exists (DemoBuilder.py). The
+# price is an estimate, GPT-4.1 mini's on Azure in US dollars per token,
+# since a deployment can run any model; change it in LaunchDarkly to the
+# deployment's for a true cost on the Monitoring tab.
+MODEL_CONFIGS = [
+    {'model_key': _AZURE_FOUNDRY,
+     'model_name': f'{_AZURE_FOUNDRY_BASE_MODEL or _AZURE_FOUNDRY_ID} on Azure AI Foundry',
+     'provider': 'Azure AI Foundry',
+     'model_id': _AZURE_FOUNDRY_ID,
+     'custom_params': {'baseModel': _AZURE_FOUNDRY_BASE_MODEL} if _AZURE_FOUNDRY_BASE_MODEL else {},
+     'cost_per_input_token': 0.0000004,
+     'cost_per_output_token': 0.0000016,
+     'tags': ['custom-model', 'azure-ai-foundry', 'swag-assistant', 'togglewear']},
+] if _AZURE_FOUNDRY_ID else []
 
 # The Jev judge's questions (lib/jevJudge.ts), one request for all five, on
 # both its variations so they cannot drift apart. The five classifications
@@ -2164,7 +2201,26 @@ AI_CONFIGS = [
               _SWAG_ASSISTANT_OPENING
               + "Keep every answer to one to three short sentences, and recommend at most two "
                 "products. Write plain text with no markdown, headings or bullet points.\n\n"
-              + _SWAG_ASSISTANT_GROUNDING)}]}],
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Standard's prompt again, on the Azure AI Foundry deployment, so
+         # targeting can move shoppers between Bedrock and Azure with no
+         # redeploy. Only when AZURE_FOUNDRY_DEPLOYMENT is set, and no rule
+         # serves it.
+         *([{'ai_config_version_key': AZURE_FOUNDRY_VARIATION,
+             'ai_model_config_key': _AZURE_FOUNDRY,
+             'ai_config_version_name': 'Standard on Azure AI Foundry',
+             'description': 'Standard\'s short prompt on a model deployed in Azure AI Foundry. '
+                            'Serves no one until it is targeted.',
+             # 800, as for GLM, rather than Standard's 300: a reasoning
+             # model's reasoning counts against maxTokens, and at 300 it
+             # can cut the reply off. The prompt keeps replies short.
+             'model': {'modelName': _AZURE_FOUNDRY_ID,
+                       'parameters': {'maxTokens': 800}},
+             'messages': [{'role': 'system', 'content': (
+                 _SWAG_ASSISTANT_OPENING
+                 + "Keep every answer to one to three short sentences, and recommend at most two "
+                   "products. Write plain text with no markdown, headings or bullet points.\n\n"
+                 + _SWAG_ASSISTANT_GROUNDING)}]}] if _AZURE_FOUNDRY_ID else [])],
      'tools': ['search-products', 'get-product-details', 'get-member-perks', 'get-order-status'],
      'judges': [{'judgeConfigKey': 'togglewear-accuracy-judge', 'samplingRate': 1.0},
                 {'judgeConfigKey': 'togglewear-relevance-judge', 'samplingRate': 1.0},
