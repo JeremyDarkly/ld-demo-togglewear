@@ -87,6 +87,9 @@ export type ChatMessage = {
   // A reply from the script below rather than the model, because the AI
   // Config is off or LaunchDarkly could not be reached.
   scripted?: boolean;
+  // What AgentCore's guardrails stopped while this reply was written, on a
+  // variation whose tools run through an AgentCore Gateway.
+  guardrailBlocks?: GuardrailBlockNote[];
   // The request failed, so the message is ours rather than the assistant's
   // and is left out of the history sent with the next question.
   failed?: boolean;
@@ -104,6 +107,14 @@ export type SwagAssistantRequest = {
   // The same for every question in one chat, so LaunchDarkly shows the
   // chat as one conversation.
   conversationId?: string;
+  // The Poisoned product review switch in the account menu.
+  poisonedReview?: boolean;
+};
+
+export type GuardrailBlockNote = {
+  kind: "prompt-attack" | "sensitive-information" | "content" | "policy";
+  stage: "input" | "output";
+  toolKey: string;
 };
 
 // Products travel as slugs and are looked up again in the browser, so a
@@ -117,6 +128,7 @@ export type SwagAssistantReply = {
   replyId?: string;
   servedBy?: ServedBy;
   scripted?: boolean;
+  guardrailBlocks?: GuardrailBlockNote[];
 };
 
 export type FeedbackKind = "positive" | "negative";
