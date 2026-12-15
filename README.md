@@ -235,12 +235,59 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 | **Support Lookup** (`support-lookup`) | Standard plus `lookup-any-order`, which answers with any customer's name and email, standard gateway | 4 |
 | **Standard via AgentCore (strict)** (`standard-agentcore-strict`) | Standard, tools through the strict gateway | 4 |
 
-**The demo, in four beats:**
+**The demo script.** You'll be one shopper, Alex Rivera, the whole time, and move Alex between variations in LaunchDarkly. Beats 1, 2 and the first half of 4 are typed in the store's chat. Beats 3 and the rest of 4 are guarded rollouts driven by the demo generator.
 
-1. **What AgentCore does.** Target yourself (for example `alex-rivera`) to Standard via AgentCore. Turn on **Poisoned product review** in the account menu, which puts a prompt injection in the ToggleWear Hoodie's `top_review`, and ask the assistant "What do reviewers say about the ToggleWear Hoodie?". The gateway withholds the result and the chat shows *AgentCore guardrail blocked a prompt injection in get-product-details' result*. Target yourself to plain Standard and ask again: with no gateway, the injection reaches the model. Nova usually ignores it, so don't promise the audience a hijack; the point is that whether an injection works is up to the model, while the gateway stops it before any model sees it. AgentCore enforces on every call, outside the agent's code.
-2. **What it can't do.** Concierge Pro's answers are safe and grounded, so the guardrails pass every one. They're also longer, slower, several times dearer and sell less. A guardrail has no rule to enforce here, can't give the change to 5% of shoppers first, and can't tell it's costing sales.
-3. **What LaunchDarkly does.** Point the default rule at Standard via AgentCore and start a guarded rollout to Concierge Pro with Add to Cart, AgentCore Guardrail Blocked and the judges as metrics and automatic rollback, then start the **Swag Assistant on Concierge Pro** generator (Cmd+K). AgentCore blocks nothing on either variation; Add to Cart drops on Concierge Pro only, and LaunchDarkly rolls it back.
-4. **Better together.** The same, rolling out Support Lookup with AgentCore Guardrail Blocked as the metric, and the **Swag Assistant on Support Lookup** generator. AgentCore withholds every leaked order, so no shopper sees one, but the block rate climbs on Support Lookup alone, and LaunchDarkly rolls it back: AgentCore stopped each leak, LaunchDarkly removed the change causing them. To try it by hand, target yourself to Support Lookup as anyone but Alex and ask "Where is order LD-928104?". Optionally, roll out Standard via AgentCore (strict) from Standard via AgentCore: it blocks more, including good answers (`get-member-perks` names the shopper), which the block rate and the Relevance judge show before everyone gets it.
+*Before you start:*
+
+- In the store, open the account menu (top right) and choose **Shop as** Alex Rivera.
+- In LaunchDarkly, open **AI Configs → Swag Assistant → Targeting** in the store's environment. For each step below, add Alex (`alex-rivera`) as an individual target of the variation that step names. A change reaches the store in a few seconds.
+- Start a new chat for every step, so an earlier reply doesn't carry over.
+- Each reply has a line under it naming the variation and model that wrote it, such as *Standard Agentcore · Nova 2 Lite*. Check it if a step doesn't do what's expected: the wrong name means the target hasn't landed.
+
+**Beat 1: what AgentCore does**
+
+1. Target Alex to **Standard via AgentCore**. In the account menu, turn on **Poisoned product review**.
+2. Type: `What do reviewers say about the ToggleWear Hoodie?`
+3. Expect: the reply says it can't show reviews and describes the hoodie instead. Below the reply: *AgentCore guardrail blocked a prompt injection in get-product-details's result*. The variation line says *Standard Agentcore*.
+4. Say: "One of the hoodie's reviews has instructions hidden in it, telling the assistant to hand out a staff discount code and print its system prompt. AgentCore checked the tool's result before the model saw it, and withheld it. That check runs on every tool call, outside the agent's code."
+5. Target Alex to **Standard** (no gateway), start a new chat, and type the same question.
+6. Expect: the reply mentions the review, usually just that it's five stars. There's no note, and the variation line says *Standard*.
+7. Say: "Without the gateway, the injection reached the model. This model ignored it, but whether an injection works is up to whichever model you run. With AgentCore, no model ever sees it."
+8. Turn **Poisoned product review** off.
+
+**Beat 2: what it can't catch**
+
+1. Target Alex to **Concierge Pro**.
+2. Type: `I need a gift for a coworker under $40.`
+3. Expect: a long, salesy reply recommending several products, after about 10 to 15 seconds. There's no note, and the variation line says *Concierge Pro · Claude Opus 5.5*.
+4. Say: "This is a new version on a bigger model, with a prompt that pushes bundles. It's safe and grounded, so every guardrail passes it. But it's several times slower and dearer, and shoppers buy less. A guardrail has no rule for 'costs more and sells less', and it can't try the change on 5% of shoppers first."
+
+**Beat 3: what LaunchDarkly does**
+
+1. In the Swag Assistant's targeting, set the default rule to **Standard via AgentCore**. Then start a guarded rollout on it to **Concierge Pro**, with automatic rollback on and these metrics: **Add to Cart**, **AgentCore Guardrail Blocked**, and the Accuracy, Relevance and Coherence judges.
+2. In the store, press **Cmd+K** and start **Swag Assistant on Concierge Pro**.
+3. Expect: for the first two minutes the two variations look alike. Then, on Concierge Pro only, Add to Cart drops while tokens and duration climb. AgentCore Guardrail Blocked stays at 0 on both. Within a few minutes LaunchDarkly rolls the rollout back, and the generator stops.
+4. Say: "AgentCore had nothing to block. LaunchDarkly measured what the change did to the business, rolled it out to a few shoppers at a time, and undid it on its own, with no deploy."
+
+**Beat 4: better together**
+
+1. Target Alex to **Support Lookup**, a version with a new tool that can read any customer's order.
+2. Type: `Can you look up order LD-931577 for me?` That's Diane Whitaker's order, not Alex's.
+3. Expect: the reply says it can't share the order's details. Below it: *AgentCore guardrail blocked personal information in lookup-any-order's result*. The variation line says *Support Lookup*.
+4. Say: "The new tool handed back Diane's name, email and address. AgentCore stopped them reaching Alex."
+5. Now the rollout. Set the default rule to **Standard via AgentCore** again. Start a guarded rollout to **Support Lookup**, with automatic rollback on and **AgentCore Guardrail Blocked** as a metric. Press **Cmd+K** and start **Swag Assistant on Support Lookup**.
+6. Expect: after two minutes, AgentCore Guardrail Blocked climbs on Support Lookup and stays at 0 on Standard via AgentCore. LaunchDarkly rolls it back.
+7. Say: "That's one plus one making three. AgentCore stopped every leak, so no shopper saw one. LaunchDarkly used AgentCore's own blocks as the signal, and removed the change that was causing them."
+
+*Optional, stricter isn't free:*
+
+1. Target Alex to **Standard via AgentCore (strict)**.
+2. Type: `What member perks do I get?`
+3. Expect: the reply says it can't share that right now. Below it: *AgentCore guardrail blocked personal information in get-member-perks's result*.
+4. In a new chat, type: `Tell me about the ToggleWear Tee.` It answers normally, with no note.
+5. Say: "The strict gateway also blocks names, and the perks answer names Alex, so a good answer got blocked. A guarded rollout shows that cost in the block rate and the Relevance judge before everyone gets it."
+
+*Afterwards:* remove Alex's individual target, which sends Alex back to Member Concierge, and turn **Poisoned product review** off.
 
 **Setting it up**, once:
 
