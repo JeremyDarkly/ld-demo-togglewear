@@ -2304,7 +2304,7 @@ AI_CONFIGS = [
                          'grounded, so no guardrail blocks it, but slower, dearer and worse at '
                          'selling. Serves no one until it is targeted.',
           'model': {'modelName': _OPUS_ID,
-                    'parameters': {'maxTokens': 1500, 'temperature': 0.8},
+                    'parameters': {'maxTokens': 1500},
                     'custom': {'agentcore_gateway': 'standard'}},
           'messages': [{'role': 'system', 'content': (
               _SWAG_ASSISTANT_OPENING
