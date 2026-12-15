@@ -114,6 +114,16 @@ jobs:
         run: |
           ldcli projects delete --project "$LD_PROJECT_KEY" || echo "Project may not exist, continuing..."
 
+      # The AgentCore Gateways, their policy engine, API key and role, if the
+      # build made them (agentcore_resources.py). Nothing to delete is fine.
+      - name: Delete the AgentCore Gateways
+        if: vars.AGENTCORE_ENABLED == 'true'
+        continue-on-error: true
+        working-directory: ./.github/workflows/demo_provisioning_scripts
+        run: |
+          python -m pip install --quiet boto3==1.45.1
+          python agentcore_resources.py delete
+
       - name: Delete Kubernetes Namespace
         run: |
           if kubectl get namespace "$DEMO_NAMESPACE" &>/dev/null; then
@@ -251,6 +261,19 @@ jobs:
 
       # Before the deploy file, which the pod cannot start without. Written
       # from environment variables, so no key is ever in the printed command.
+      # The Swag Assistant's AgentCore Gateways, with Bedrock Guardrails in
+      # their policies (agentcore_resources.py). Optional, and only for a
+      # repository with the AGENTCORE_ENABLED variable set to true: a failure
+      # here leaves the three values empty, and the store runs the AgentCore
+      # variations' tools itself. Runs again safely, with a new API key.
+      - name: Set up the AgentCore Gateways
+        if: vars.AGENTCORE_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          STORE_URL: https://${{ env.DEMO_NAMESPACE }}.launchdarklydemos.com
+        working-directory: ./.github/workflows/demo_provisioning_scripts
+        run: python agentcore_resources.py create
+
       # TYPESAFE_API_KEY is optional: only the Order Decision agent's
       # jev-choice variation uses it, and without it that variation's
       # decisions fail and the review falls back to the store's own rules.
@@ -274,6 +297,9 @@ jobs:
             --from-literal=FIREWORKS_API_KEY="$FIREWORKS_API_KEY" \
             --from-literal=AZURE_FOUNDRY_ENDPOINT="$AZURE_FOUNDRY_ENDPOINT" \
             --from-literal=AZURE_FOUNDRY_API_KEY="$AZURE_FOUNDRY_API_KEY" \
+            --from-literal=AGENTCORE_GATEWAY_URL_STANDARD="${AGENTCORE_GATEWAY_URL_STANDARD:-}" \
+            --from-literal=AGENTCORE_GATEWAY_URL_STRICT="${AGENTCORE_GATEWAY_URL_STRICT:-}" \
+            --from-literal=AGENTCORE_TOOLS_API_KEY="${AGENTCORE_TOOLS_API_KEY:-}" \
             --dry-run=client -o yaml | kubectl apply -f -
 
       - name: Applying deploy file to Kubernetes

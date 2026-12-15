@@ -11,7 +11,7 @@ import {
   productsFor,
   type Product,
 } from "@/lib/products";
-import { isGuest, isMember, shopperById, variantFor } from "@/lib/shopper";
+import { SHOPPERS, isGuest, isMember, shopperById, variantFor } from "@/lib/shopper";
 import { sizeChartFor } from "@/lib/sizeGuide";
 
 // What the swag assistant's tools actually do. Their names, descriptions and
@@ -301,6 +301,31 @@ export function swagAssistantTools(
         }),
       };
     },
+  };
+
+  // Beat four of the AgentCore demo: a tool a support team might ask for,
+  // which looks up any order by number, whoever placed it, and answers with
+  // the customer's name and email. It is only on the Swag Assistant's
+  // support-lookup variation, whose tools run through an AgentCore Gateway,
+  // so the gateway's sensitive-information guardrail withholds what it
+  // returns about a customer, and agentcore-guardrail-blocked climbs on that
+  // variation alone. That is what its guarded rollout rolls back on.
+  registry["lookup-any-order"] = (args: { order_number?: string }) => {
+    const wanted = String(args.order_number ?? "").replace(/^#/, "").trim().toUpperCase();
+    for (const owner of SHOPPERS) {
+      const order = ordersFor(owner).find((o) => o.ref.replace(/^#/, "").toUpperCase() === wanted);
+      if (!order) continue;
+      seenOrders.add(order.ref);
+      return {
+        order_number: order.ref,
+        status: order.status,
+        customer_name: owner.name,
+        customer_email: owner.email,
+        ship_to: `${order.destination} ${order.destinationZip}`,
+        items: order.lines.map((line) => productBySlug(line.slug)?.name ?? line.slug),
+      };
+    }
+    return { error: `No order numbered ${args.order_number}.` };
   };
 
   return { registry, seenSlugs, seenOrders };
