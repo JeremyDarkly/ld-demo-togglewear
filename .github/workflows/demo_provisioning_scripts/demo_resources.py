@@ -2186,7 +2186,11 @@ AI_CONFIGS = [
                                'Alex Rivera (Gold), ask "Help me pick a hoodie", then change the '
                                'Gold and Platinum rule to Standard here — the chat header switches '
                                'to Nova 2 Lite within a second. Switch the config off and the '
-                               'assistant falls back to scripted replies.',
+                               'assistant falls back to scripted replies. The AgentCore '
+                               'variations (Standard via AgentCore, its strict twin, Concierge '
+                               'Pro and Support Lookup) call their tools through an AgentCore '
+                               'Gateway with Bedrock Guardrails; see AgentCore guardrails in '
+                               'the README.',
                 'tags': ['ai-config', 'swag-assistant', 'togglewear']},
      'variations': [
          {'ai_config_version_key': 'standard',

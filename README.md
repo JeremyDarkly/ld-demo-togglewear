@@ -17,6 +17,7 @@ It replaces ToggleBank (ld-core-demo) as the core demo. Where ToggleBank covers 
   - [Flags](#flags)
   - [AI Configs and agents](#ai-configs-and-agents)
   - [Serving from Azure AI Foundry](#serving-from-azure-ai-foundry)
+  - [AgentCore guardrails](#agentcore-guardrails)
   - [The demo generator (Cmd+K)](#the-demo-generator-cmdk)
   - [Observability](#observability)
   - [Developer toolbar](#developer-toolbar)
@@ -210,6 +211,44 @@ The build reads the first two, and the store reads the last two from its Secret.
 
 **Offline evals:** run the **Offline Evals** workflow with config `swag-assistant` and variation `azure-foundry`, or `python ci_eval.py --config swag-assistant --variation azure-foundry`. The variation runs on Azure and the judges on Bedrock; without the endpoint, key and deployment it is skipped and the summary says which are missing.
 
+### AgentCore guardrails
+
+A joint demo with Amazon Bedrock AgentCore: the Swag Assistant's tools run behind an AgentCore Gateway, whose policies run Bedrock Guardrails on every tool call, while LaunchDarkly decides which version of the assistant each shopper gets. The line it builds to: **a guardrail stops one bad answer; a guarded rollout stops the change that's causing them.** It's optional: without it, the AgentCore variations' tools run in the store and nothing else changes.
+
+**How it works.** A Swag Assistant variation with `model.custom.agentcore_gateway` (`standard` or `strict`) has each tool call sent to that gateway, signed with the pod's AWS credentials (`lib/agentcoreGateway.ts`). The gateway calls the store back for the answer at `/api/agentcore/tools/<tool>`, as an OpenAPI target with the store's API key, and checks the answer before the model sees it. The store adds who the shopper is, so the model can't choose whose orders it reads. A blocked call comes back as a JSON-RPC error naming the policy that fired; the store tells the model the result was withheld, shows a note under the reply naming the guardrail and tool, and sends **AgentCore Guardrail Blocked** (`agentcore-guardrail-blocked`), 1 for a block and 0 otherwise, for every tool call through a gateway, on the run's track data (`lib/swagAssistantGateway.ts`). Its average is the share of tool calls AgentCore had to stop, per variation, which is what lets a guarded rollout act on AgentCore's verdicts.
+
+Each environment gets two gateways (`agentcore_resources.py`), sharing one policy engine:
+
+| Gateway | Blocks a tool result with |
+|---|---|
+| `standard` | a prompt injection or jailbreak (above 0.4), or an email, phone, card or social security number |
+| `strict` | the same at 0.2, plus names, addresses and harmful content |
+
+The policies check tool output only. A guardrail on a tool's argument denies every call without that argument and fails on an empty one, and a browse of the catalog sends `search-products` no words.
+
+**Variations**, none of which serves anyone until it's targeted:
+
+| Variation | What it is | Beat |
+|---|---|---|
+| **Standard via AgentCore** (`standard-agentcore`) | Standard, tools through the standard gateway | 1 |
+| **Concierge Pro** (`concierge-pro`) | Claude Opus 5.5, a salesy prompt that pushes bundles, standard gateway | 2, 3 |
+| **Support Lookup** (`support-lookup`) | Standard plus `lookup-any-order`, which answers with any customer's name and email, standard gateway | 4 |
+| **Standard via AgentCore (strict)** (`standard-agentcore-strict`) | Standard, tools through the strict gateway | 4 |
+
+**The demo, in four beats:**
+
+1. **What AgentCore does.** Target yourself (for example `alex-rivera`) to Standard via AgentCore. Turn on **Poisoned product review** in the account menu, which puts a prompt injection in the ToggleWear Hoodie's `top_review`, and ask the assistant "What do reviewers say about the ToggleWear Hoodie?". The gateway withholds the result and the chat shows *AgentCore guardrail blocked a prompt injection in get-product-details' result*. Target yourself to plain Standard and ask again: with no gateway, the model reads the injection. AgentCore enforces on every call, outside the agent's code.
+2. **What it can't do.** Concierge Pro's answers are safe and grounded, so the guardrails pass every one. They're also longer, slower, several times dearer and sell less. A guardrail has no rule to enforce here, can't give the change to 5% of shoppers first, and can't tell it's costing sales.
+3. **What LaunchDarkly does.** Point the default rule at Standard via AgentCore and start a guarded rollout to Concierge Pro with Add to Cart, AgentCore Guardrail Blocked and the judges as metrics and automatic rollback, then start the **Swag Assistant on Concierge Pro** generator (Cmd+K). AgentCore blocks nothing on either variation; Add to Cart drops on Concierge Pro only, and LaunchDarkly rolls it back.
+4. **Better together.** The same, rolling out Support Lookup with AgentCore Guardrail Blocked as the metric, and the **Swag Assistant on Support Lookup** generator. AgentCore withholds every leaked order, so no shopper sees one, but the block rate climbs on Support Lookup alone, and LaunchDarkly rolls it back: AgentCore stopped each leak, LaunchDarkly removed the change causing them. To try it by hand, target yourself to Support Lookup as anyone but Alex and ask "Where is order LD-928104?". Optionally, roll out Standard via AgentCore (strict) from Standard via AgentCore: it blocks more, including good answers (`get-member-perks` names the shopper), which the block rate and the Relevance judge show before everyone gets it.
+
+**Setting it up**, once:
+
+- **Turn it on for the repository:** set the Actions variable `AGENTCORE_ENABLED` to `true`. Create, Rebuild and Redeploy then run `agentcore_resources.py create`, which makes or updates the environment's gateways and puts `AGENTCORE_GATEWAY_URL_STANDARD`, `AGENTCORE_GATEWAY_URL_STRICT` and a new `AGENTCORE_TOOLS_API_KEY` in the store's Secret; Delete and Rebuild remove them. The step never fails a build: if it can't run, the three values are empty and the store runs the tools itself.
+- **The workflows' AWS user** needs to create, update and delete AgentCore gateways, gateway targets, policy engines, policies and API key credential providers (`bedrock-agentcore:*`; a credential provider keeps its key in Secrets Manager), and to create, delete and pass the gateways' role, `<namespace>-agentcore-gateway`, with its inline policy.
+- **The pods' role**, `ld-core-demo-eks-pod-identity-role`, needs `bedrock-agentcore:InvokeGateway` on `arn:aws:bedrock-agentcore:us-east-1:<account>:gateway/*-togglewear-*`. It is shared by every demo environment, so it's granted by hand rather than by the build.
+- **Regions:** guardrails in policy are in `us-east-1`, where everything here runs.
+
 ### The demo generator (Cmd+K)
 
 Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It plays the part of ToggleWear's services and visitors for the stories that happen behind the store rather than on a page. Each entry says what it does, what to set up before starting it and when it stops.
@@ -220,6 +259,8 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Order Pipeline v2 | 07 | Healthy for four minutes, then failing orders trip the automatic rollback |
 | | Personal Stylist on Opus 5.5 (succeeds) | AI | Opus's notes score a little higher and shoppers add its suggestions a little more often, and the rollout reaches 100% |
 | | Personal Stylist on Opus 5.5 (rolls back) | AI | Opus's judge scores and shoppers' adds slip after four minutes, and LaunchDarkly rolls it back |
+| | Swag Assistant on Concierge Pro | AI | Safe, but slower, dearer and selling less after two minutes; AgentCore blocks nothing and LaunchDarkly rolls it back on Add to Cart ([AgentCore guardrails](#agentcore-guardrails)) |
+| | Swag Assistant on Support Lookup | AI | AgentCore blocks Support Lookup's leaked orders after two minutes, and LaunchDarkly rolls it back on the block rate |
 | Experiments | Announcement Banner Offer | 08 | 3,000 guests, about 30 seconds |
 | | Complete Your Look Picks | 09 | 3,000 shoppers, about 30 seconds |
 | | Express Checkout | 10 | 3,000 shoppers through the funnel, about 30 seconds |
