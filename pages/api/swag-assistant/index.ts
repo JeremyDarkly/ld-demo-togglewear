@@ -53,6 +53,8 @@ import {
   swagAssistantTools,
   type SwagAssistantTools,
 } from "@/lib/swagAssistantTools";
+import { gatewayOf, gatewayUrlFor } from "@/lib/agentcoreGateway";
+import { gatewayRun } from "@/lib/swagAssistantGateway";
 import {
   isErrorResult,
   toolCallReporter,
@@ -337,8 +339,21 @@ async function handler(
     };
     const variationKey = inspected.meta?.variationKey ?? "";
     const modelName = inspected.config.model.name;
-    const tools = swagAssistantTools(context);
+    // The Poisoned product review switch in the account menu.
+    const poisonedReview = req.body?.poisonedReview === true;
+    const tools = swagAssistantTools(context, { poisonedReview });
     const client = await getServerClient();
+    // A variation that names an AgentCore Gateway in model.custom has its
+    // tools called through it, with the gateway's guardrails on each call
+    // (lib/swagAssistantGateway.ts). Without that gateway's URL in this
+    // store's environment, its tools run here, as every other variation's do.
+    const gateway = gatewayOf(inspected.config.model.custom as Record<string, unknown> | undefined);
+    const gatewayUrl = gateway ? gatewayUrlFor(gateway) : null;
+    const gatewayCalls =
+      gateway && gatewayUrl
+        ? gatewayRun({ gatewayUrl, gateway, tools, context, client, poisonedReview })
+        : null;
+    const registry = gatewayCalls?.registry ?? tools.registry;
     // A Foundry variation's model name is its deployment's, so the header
     // names the model the deployment runs.
     const served = servedByFor(variationKey, baseModelOf(inspected.config.model));
@@ -346,6 +361,7 @@ async function handler(
       "ai.config.key": CONFIG_KEY,
       "ai.config.variation": variationKey,
       "ai.model": modelName,
+      "agentcore.gateway": gatewayCalls ? gateway! : "none",
     };
     span.setAttributes(attributes);
 
@@ -363,6 +379,7 @@ async function handler(
     let conversation: Conversation | undefined;
     const handler = storeHandlers(async (config, _input, toolHandlers = {}, vars) => {
       const trackData = runTrackDataOf(vars);
+      gatewayCalls?.setTrackData(trackData);
       conversation = await converse(
         { ...config, messages: renderedMessages(config, vars) },
         toHistory(turns),
@@ -370,7 +387,7 @@ async function handler(
         tools,
         agentRun,
         toolCallReporter(client, context, trackData),
-        toolFunctions(toolHandlers, tools.registry, context, trackData),
+        toolFunctions(toolHandlers, registry, context, trackData),
       );
       if (!conversation.metrics.success) {
         throw new UnusableAnswer(
@@ -384,7 +401,7 @@ async function handler(
 
     let ran: Awaited<ReturnType<ReturnType<typeof aiConfig>["invoke"]>>;
     try {
-      ran = await aiConfig({ key: CONFIG_KEY, handler, toolHandlers: tools.registry, skipJudges: true })
+      ran = await aiConfig({ key: CONFIG_KEY, handler, toolHandlers: registry, skipJudges: true })
         .invoke(question.text, context, variables);
     } catch (err) {
       agentRun.fail(err);
@@ -402,6 +419,7 @@ async function handler(
       "ai.tool_calls": result.metrics.toolCalls?.join(",") ?? "",
       "ai.tokens.total": result.metrics.tokens?.total ?? 0,
       "ai.looked_up_unsourced_price": result.lookedUp,
+      "agentcore.guardrail_blocks": gatewayCalls?.blocks.map((b) => `${b.toolKey}:${b.kind}:${b.stage}`).join(",") ?? "",
     });
 
     agentRun.finish(result.content, true);
@@ -415,6 +433,9 @@ async function handler(
       orderRefs: ordersNamed(result.content, tools.seenOrders),
       replyId,
       servedBy: served,
+      // What AgentCore's guardrails stopped while answering, for the chat to
+      // show under the reply.
+      guardrailBlocks: gatewayCalls?.blocks.map(({ kind, stage, toolKey }) => ({ kind, stage, toolKey })) ?? [],
     });
 
     // Who the shopper is opens it, as the prompt was told, so a reply that

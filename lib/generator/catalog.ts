@@ -12,6 +12,8 @@ export type GeneratorId =
   | "orderPipeline"
   | "stylistUpgrade"
   | "stylistRegression"
+  | "swagConciergePro"
+  | "swagSupportLookup"
   | "announcementOffer"
   | "upsellPicks"
   | "expressCheckout"
@@ -93,6 +95,36 @@ export const GENERATORS: GeneratorInfo[] = [
     does: "The same notes, but after four minutes Opus's judge scores start slipping and shoppers stop adding its suggestions, while its speed and errors stay normal.",
     purpose: "Shows LaunchDarkly rolling back a model whose answers got worse, which errors and latency alone would never catch.",
     before: "Set the Personal Stylist's default rule back to Claude Sonnet 4.6, then start a guarded rollout to Claude Opus 5.5 on it, with Stylist Suggestion Added among its metrics and automatic rollback. The generator waits for it.",
+    stops: "When LaunchDarkly rolls the config back.",
+  },
+  // The AgentCore demo's guarded rollouts (README, "AgentCore guardrails"):
+  // the Swag Assistant from Standard via AgentCore to a worse variation,
+  // caught by business metrics in one and by AgentCore's own blocks in the
+  // other.
+  {
+    id: "swagConciergePro",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant on Concierge Pro",
+    kind: "AI Config guarded release",
+    outcome: "rollsBack",
+    does: "Shoppers chat with Standard via AgentCore or Concierge Pro. After two minutes Concierge Pro's replies get longer, slower and dearer, and shoppers add less to their carts. AgentCore's guardrails block nothing on either.",
+    purpose: "Shows a change no guardrail can catch, safe but worse for the business, rolled back by LaunchDarkly on add-to-cart.",
+    before: "Point the Swag Assistant's default rule at Standard via AgentCore, then start a guarded rollout to Concierge Pro with Add to Cart and AgentCore Guardrail Blocked among its metrics and automatic rollback. The generator waits for it.",
+    stops: "When LaunchDarkly rolls the config back.",
+  },
+  {
+    id: "swagSupportLookup",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant on Support Lookup",
+    kind: "AI Config guarded release",
+    outcome: "rollsBack",
+    does: "Shoppers chat with Standard via AgentCore or Support Lookup. After two minutes Support Lookup starts looking up other customers' orders, and AgentCore blocks most of what comes back, on that variation alone.",
+    purpose: "Shows AgentCore's guardrail blocks becoming a rollout metric: AgentCore stops each leak, LaunchDarkly rolls back the change causing them.",
+    before: "Point the Swag Assistant's default rule at Standard via AgentCore, then start a guarded rollout to Support Lookup with AgentCore Guardrail Blocked among its metrics and automatic rollback. The generator waits for it.",
     stops: "When LaunchDarkly rolls the config back.",
   },
   {

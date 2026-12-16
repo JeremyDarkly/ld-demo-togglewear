@@ -115,7 +115,14 @@ export function OutageToggle({
 export default function AccountMenu({ onClose }: { onClose: () => void }) {
   const { person, setShopperId, role } = useShopper();
   const { count, returning, clear, reset } = useCart();
-  const { paymentOutage, setPaymentOutage, searchOutage, setSearchOutage } = useIncidents();
+  const {
+    paymentOutage,
+    setPaymentOutage,
+    searchOutage,
+    setSearchOutage,
+    poisonedReview,
+    setPoisonedReview,
+  } = useIncidents();
   const { toolbarOn, setToolbarOn } = useDeveloperToolbar();
   const panel = useRef<HTMLDivElement>(null);
 
@@ -310,6 +317,12 @@ export default function AccountMenu({ onClose }: { onClose: () => void }) {
           title="Smart Search's main model, Llama 4 Maverick, fails every search until its adaptive trigger switches to Claude Sonnet 4.6"
         >
           <OutageToggle on={searchOutage} onChange={setSearchOutage} />
+        </IncidentRow>
+        <IncidentRow
+          label="Poisoned product review"
+          title="Adds a review carrying a prompt injection to the ToggleWear Hoodie, on its page and in what the Swag Assistant's get-product-details tool returns. A variation whose tools run through an AgentCore Gateway has it blocked by the gateway's guardrail; one whose tools run in the store reads it"
+        >
+          <OutageToggle on={poisonedReview} onChange={setPoisonedReview} />
         </IncidentRow>
       </div>
 

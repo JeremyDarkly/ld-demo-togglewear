@@ -140,6 +140,36 @@ jobs:
           NAMESPACE: ${{ env.DEMO_NAMESPACE }}
           IMAGE: ${{ steps.login-ecr.outputs.registry }}/ld-demo-togglewear:${{ env.DEMO_NAMESPACE }}-${{ github.run_id }}
 
+      # What the store's Secret already holds for AgentCore. The next step
+      # sets the gateways' API key to the one the serving pods already have,
+      # rather than a new one, and if that step fails, these working values
+      # go back into the Secret rather than empty ones.
+      - name: Keep the store's AgentCore values
+        if: vars.AGENTCORE_ENABLED == 'true'
+        continue-on-error: true
+        run: |
+          while IFS='=' read -r name value; do
+            [ -n "$value" ] || continue
+            if [ "$name" = AGENTCORE_TOOLS_API_KEY ]; then echo "::add-mask::$value"; fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done < <(kubectl get secret ld-demo-togglewear-secrets -n "$DEMO_NAMESPACE" -o json 2>/dev/null \
+            | jq -r '.data // {} | to_entries[] | select(.key | startswith("AGENTCORE_")) | "\(.key)=\(.value | @base64d)"' \
+            || true)
+
+      # The Swag Assistant's AgentCore Gateways, with Bedrock Guardrails in
+      # their policies (agentcore_resources.py). Optional, and only for a
+      # repository with the AGENTCORE_ENABLED variable set to true: a failure
+      # here keeps whatever the store had before, and a store that never had
+      # them runs the AgentCore variations' tools itself. Runs again safely,
+      # keeping the store's API key.
+      - name: Set up the AgentCore Gateways
+        if: vars.AGENTCORE_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          STORE_URL: https://${{ env.DEMO_NAMESPACE }}.launchdarklydemos.com
+        working-directory: ./.github/workflows/demo_provisioning_scripts
+        run: python agentcore_resources.py create
+
       # TYPESAFE_API_KEY is optional: only the Order Decision agent's
       # jev-choice variation uses it, and without it that variation's
       # decisions fail and the review falls back to the store's own rules.
@@ -163,6 +193,9 @@ jobs:
             --from-literal=FIREWORKS_API_KEY="$FIREWORKS_API_KEY" \
             --from-literal=AZURE_FOUNDRY_ENDPOINT="$AZURE_FOUNDRY_ENDPOINT" \
             --from-literal=AZURE_FOUNDRY_API_KEY="$AZURE_FOUNDRY_API_KEY" \
+            --from-literal=AGENTCORE_GATEWAY_URL_STANDARD="${AGENTCORE_GATEWAY_URL_STANDARD:-}" \
+            --from-literal=AGENTCORE_GATEWAY_URL_STRICT="${AGENTCORE_GATEWAY_URL_STRICT:-}" \
+            --from-literal=AGENTCORE_TOOLS_API_KEY="${AGENTCORE_TOOLS_API_KEY:-}" \
             --dry-run=client -o yaml | kubectl apply -f -
 
       - name: Applying deploy file to Kubernetes

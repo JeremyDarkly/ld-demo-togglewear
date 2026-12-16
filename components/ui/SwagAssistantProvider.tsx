@@ -10,6 +10,7 @@ import {
 import { useFlags, useLDClient } from "launchdarkly-react-client-sdk";
 import { LDObserve } from "@launchdarkly/observability";
 
+import { useIncidents } from "@/components/ui/IncidentProvider";
 import { useShopper } from "@/components/ui/ShopperProvider";
 import { ordersFor, type PastOrder } from "@/lib/account";
 import { apiHeaders } from "@/lib/api";
@@ -100,6 +101,7 @@ const FAILED_TEXT =
 export function SwagAssistantProvider({ children }: { children: ReactNode }) {
   const { persona, person } = useShopper();
   const client = useLDClient();
+  const { poisonedReview } = useIncidents();
   const [isOpen, setIsOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -177,6 +179,7 @@ export function SwagAssistantProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify({
             messages: history,
             conversationId: conversationIdRef.current,
+            poisonedReview,
           } satisfies SwagAssistantRequest),
         });
         if (!res.ok) throw new Error(`Swag assistant answered ${res.status}`);
@@ -195,6 +198,7 @@ export function SwagAssistantProvider({ children }: { children: ReactNode }) {
           replyId: body.replyId,
           servedBy: body.servedBy,
           scripted: body.scripted,
+          guardrailBlocks: body.guardrailBlocks,
         };
       } catch (err) {
         LDObserve.recordError(err as Error, "Swag assistant request failed");
@@ -210,7 +214,7 @@ export function SwagAssistantProvider({ children }: { children: ReactNode }) {
       setMessages((prev) => [...prev, reply]);
       setPending(false);
     },
-    [client, person],
+    [client, person, poisonedReview],
   );
 
   const rate = useCallback(

@@ -9,6 +9,7 @@ import {
   SUGGESTED_PROMPTS,
   type ChatMessage,
   type FeedbackKind,
+  type GuardrailBlockNote,
   type LiveVariation,
 } from "@/lib/swagAssistant";
 
@@ -115,6 +116,29 @@ function ChatOrder({ order }: { order: PastOrder }) {
         View in your account
       </p>
     </Link>
+  );
+}
+
+const GUARDRAIL_LABELS: Record<GuardrailBlockNote["kind"], string> = {
+  "prompt-attack": "a prompt injection",
+  "sensitive-information": "personal information",
+  content: "harmful content",
+  policy: "a call its policy does not allow",
+};
+
+// Above the footer, when AgentCore's guardrails stopped a tool call while the
+// reply was written: what it caught, and in which tool. It is beat one of the
+// AgentCore demo, shown in the store rather than only in AWS.
+function GuardrailNote({ blocks }: { blocks: GuardrailBlockNote[] }) {
+  return (
+    <div className="flex max-w-[85%] flex-col gap-1 self-start rounded-md border border-[#FF386B]/40 bg-[#FF386B]/5 px-3 py-2 font-sohne text-xsmall text-grays-ld-black">
+      {blocks.map((b, i) => (
+        <p key={i}>
+          <span className="font-medium">AgentCore guardrail</span> blocked {GUARDRAIL_LABELS[b.kind]} in{" "}
+          <span className="font-sohne-mono">{b.toolKey}</span>&rsquo;s {b.stage === "input" ? "call" : "result"}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -404,6 +428,10 @@ export default function ChatPanel({
                     <ChatOrder key={o.ref} order={o} />
                   ))}
                 </div>
+              )}
+
+              {m.guardrailBlocks && m.guardrailBlocks.length > 0 && (
+                <GuardrailNote blocks={m.guardrailBlocks} />
               )}
 
               {(m.scripted || m.replyId) && (

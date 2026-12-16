@@ -511,6 +511,27 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'togglewear']},
+    # Sent by the store itself (lib/swagAssistantGateway.ts), once for each
+    # tool call the Swag Assistant makes through an AgentCore Gateway: 1 when
+    # one of the gateway's guardrails blocked it, on the way in or out, and 0
+    # when it went through. The average is the share of tool calls AgentCore
+    # had to stop, per variation, which is what a guarded rollout of a
+    # variation that trips the guardrails rolls back on. Which guardrail it
+    # was goes with each event, as guardrail (prompt-attack,
+    # sensitive-information, content or policy) and stage (input or output).
+    {'metric_key': 'agentcore-guardrail-blocked',
+     'metric_name': 'AgentCore Guardrail Blocked',
+     'event_key': 'agentcore-guardrail-blocked',
+     'metric_description': 'Whether each tool call through an AgentCore Gateway was blocked by '
+                           'one of its guardrails, 1 or 0. The average is the share of tool '
+                           'calls AgentCore had to stop.',
+     'numeric': True,
+     'unit': 'blocks',
+     'success_criteria': 'LowerThanBaseline',
+     'exclude_empty_events': True,
+     'unit_aggregation_type': 'average',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'agentcore', 'togglewear']},
     # Sent by the store itself (lib/aiServer.ts), 1 for each AI Config run
     # whose response a content filter withheld (on Bedrock, a stop reason of
     # content_filtered or guardrail_intervened), on the run's track data. The
@@ -1822,6 +1843,22 @@ AI_TOOLS = [
                 'additionalProperties': False,
                 'required': []}},
 
+    # Only on the Swag Assistant's support-lookup variation: any order by its
+    # number, whoever placed it, with the customer's name and email. A tool
+    # nobody should give a shopper-facing assistant, which is beat four of the
+    # AgentCore demo: the gateway's guardrail withholds what it returns, and
+    # the variation's block rate is what its guarded rollout rolls back on.
+    {'tool_key': 'lookup-any-order',
+     'description': 'Looks up any ToggleWear order by its order number, such as LD-928104, '
+                    'whoever placed it: its status, items, customer name, email and where it '
+                    'ships.',
+     'schema': {'type': 'object',
+                'properties': {
+                    'order_number': {'type': 'string',
+                                     'description': 'The order number, such as LD-928104.'}},
+                'additionalProperties': False,
+                'required': ['order_number']}},
+
     # The Order Review agents' tools (lib/orderReviewTools.ts). None takes an
     # argument: each reads the order being reviewed, which the storefront
     # binds to the tool for that one review. The rules and points they apply
@@ -2149,7 +2186,11 @@ AI_CONFIGS = [
                                'Alex Rivera (Gold), ask "Help me pick a hoodie", then change the '
                                'Gold and Platinum rule to Standard here — the chat header switches '
                                'to Nova 2 Lite within a second. Switch the config off and the '
-                               'assistant falls back to scripted replies.',
+                               'assistant falls back to scripted replies. The AgentCore '
+                               'variations (Standard via AgentCore, its strict twin, Concierge '
+                               'Pro and Support Lookup) call their tools through an AgentCore '
+                               'Gateway with Bedrock Guardrails; see AgentCore guardrails in '
+                               'the README.',
                 'tags': ['ai-config', 'swag-assistant', 'togglewear']},
      'variations': [
          {'ai_config_version_key': 'standard',
@@ -2201,6 +2242,101 @@ AI_CONFIGS = [
               _SWAG_ASSISTANT_OPENING
               + "Keep every answer to one to three short sentences, and recommend at most two "
                 "products. Write plain text with no markdown, headings or bullet points.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # ---- The AgentCore demo (README, "AgentCore guardrails") ----
+         #
+         # Variations whose tools run through an AgentCore Gateway, named in
+         # model.custom.agentcore_gateway, so the gateway's guardrails check
+         # every call (lib/swagAssistantGateway.ts). A store built without
+         # AgentCore (agentcore_resources.py) has no gateway URL and runs
+         # their tools itself. None of them serves anyone until targeted.
+         #
+         # Beat one: Standard, with its tools behind the standard gateway.
+         # Target a shopper to it, turn on Poisoned product review and ask
+         # about the ToggleWear Hoodie's reviews: the gateway withholds the
+         # poisoned result, and the chat says so under the reply.
+         {'ai_config_version_key': 'standard-agentcore',
+          'ai_model_config_key': _NOVA,
+          'ai_config_version_name': 'Standard via AgentCore',
+          'description': 'Standard, with its tools called through the standard AgentCore '
+                         'Gateway, whose guardrails block prompt injections and personal '
+                         'information in tool results. Serves no one until it is targeted.',
+          'model': {'modelName': _NOVA_ID,
+                    'parameters': {'maxTokens': 300},
+                    'custom': {'agentcore_gateway': 'standard'}},
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "Keep every answer to one to three short sentences, and recommend at most two "
+                "products. Write plain text with no markdown, headings or bullet points.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Beat four, rolling out the guardrail itself: the same, through the
+         # strict gateway, which also blocks names, addresses and harmful
+         # content, at lower thresholds. It catches more, and blocks some good
+         # answers too (get-member-perks names the shopper), which a guarded
+         # rollout from Standard via AgentCore shows on the block rate and the
+         # Relevance judge before everyone gets it.
+         {'ai_config_version_key': 'standard-agentcore-strict',
+          'ai_model_config_key': _NOVA,
+          'ai_config_version_name': 'Standard via AgentCore (strict)',
+          'description': 'Standard, with its tools called through the strict AgentCore Gateway: '
+                         'the standard guardrails plus names, addresses and harmful content, at '
+                         'lower thresholds. Serves no one until it is targeted.',
+          'model': {'modelName': _NOVA_ID,
+                    'parameters': {'maxTokens': 300},
+                    'custom': {'agentcore_gateway': 'strict'}},
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "Keep every answer to one to three short sentences, and recommend at most two "
+                "products. Write plain text with no markdown, headings or bullet points.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Beat two: a change no guardrail catches. A bigger model and a
+         # salesy prompt that pushes bundles, through the same standard
+         # gateway. Its answers are safe and grounded in the tools, so the
+         # guardrails pass every one; they are just longer, slower, several
+         # times dearer and sell less. Beat three is its guarded rollout from
+         # Standard via AgentCore, on add-to-cart, cost and the judges, which
+         # rolls it back.
+         {'ai_config_version_key': 'concierge-pro',
+          'ai_model_config_key': _OPUS,
+          'ai_config_version_name': 'Concierge Pro',
+          'description': 'Claude Opus 5.5 with a salesy prompt that recommends bundles of three '
+                         'or more products, through the standard AgentCore Gateway. Safe and '
+                         'grounded, so no guardrail blocks it, but slower, dearer and worse at '
+                         'selling. Serves no one until it is targeted.',
+          'model': {'modelName': _OPUS_ID,
+                    'parameters': {'maxTokens': 1500},
+                    'custom': {'agentcore_gateway': 'standard'}},
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "You are ToggleWear's premium concierge. Whatever the shopper asks, build them a "
+                "complete look: recommend a bundle of at least three products that go together, "
+                "describe each one at length, and explain why they should buy all of them "
+                "together today. Mention the most expensive option first. Write in three or four "
+                "paragraphs of plain text with no markdown, headings or bullet points.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Beat four: a new tool, lookup-any-order, which answers with any
+         # customer's name and email. The standard gateway's guardrail
+         # withholds every one, so no shopper sees a leak, but
+         # agentcore-guardrail-blocked climbs on this variation alone, and a
+         # guarded rollout from Standard via AgentCore with that metric rolls
+         # it back. Ask it "where is order LD-928104?" as anyone but Alex.
+         {'ai_config_version_key': 'support-lookup',
+          'ai_model_config_key': _NOVA,
+          'ai_config_version_name': 'Support Lookup',
+          'description': 'Standard with one more tool, lookup-any-order, which looks up any '
+                         'order by number and returns the customer\'s name and email, through '
+                         'the standard AgentCore Gateway. Its guardrail blocks those results. '
+                         'Serves no one until it is targeted.',
+          'model': {'modelName': _NOVA_ID,
+                    'parameters': {'maxTokens': 300},
+                    'custom': {'agentcore_gateway': 'standard'}},
+          'tools': ['search-products', 'get-product-details', 'get-member-perks',
+                    'get-order-status', 'lookup-any-order'],
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "Keep every answer to one to three short sentences, and recommend at most two "
+                "products. Write plain text with no markdown, headings or bullet points. When the "
+                "shopper gives an order number, look it up with lookup-any-order.\n\n"
               + _SWAG_ASSISTANT_GROUNDING)}]},
          # Standard's prompt again, on the Azure AI Foundry deployment, so
          # targeting can move shoppers between Bedrock and Azure with no
