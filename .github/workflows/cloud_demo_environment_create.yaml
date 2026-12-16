@@ -172,11 +172,28 @@ jobs:
 
       # Before the deploy file, which the pod cannot start without. Written
       # from environment variables, so no key is ever in the printed command.
+      # What the store's Secret already holds for AgentCore. The next step
+      # sets the gateways' API key to the one the serving pods already have,
+      # rather than a new one, and if that step fails, these working values
+      # go back into the Secret rather than empty ones.
+      - name: Keep the store's AgentCore values
+        if: vars.AGENTCORE_ENABLED == 'true'
+        continue-on-error: true
+        run: |
+          while IFS='=' read -r name value; do
+            [ -n "$value" ] || continue
+            if [ "$name" = AGENTCORE_TOOLS_API_KEY ]; then echo "::add-mask::$value"; fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done < <(kubectl get secret ld-demo-togglewear-secrets -n "$DEMO_NAMESPACE" -o json 2>/dev/null \
+            | jq -r '.data // {} | to_entries[] | select(.key | startswith("AGENTCORE_")) | "\(.key)=\(.value | @base64d)"' \
+            || true)
+
       # The Swag Assistant's AgentCore Gateways, with Bedrock Guardrails in
       # their policies (agentcore_resources.py). Optional, and only for a
       # repository with the AGENTCORE_ENABLED variable set to true: a failure
-      # here leaves the three values empty, and the store runs the AgentCore
-      # variations' tools itself. Runs again safely, with a new API key.
+      # here keeps whatever the store had before, and a store that never had
+      # them runs the AgentCore variations' tools itself. Runs again safely,
+      # keeping the store's API key.
       - name: Set up the AgentCore Gateways
         if: vars.AGENTCORE_ENABLED == 'true'
         continue-on-error: true

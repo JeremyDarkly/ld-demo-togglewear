@@ -215,7 +215,7 @@ The build reads the first two, and the store reads the last two from its Secret.
 
 A joint demo with Amazon Bedrock AgentCore: the Swag Assistant's tools run behind an AgentCore Gateway, whose policies run Bedrock Guardrails on every tool call, while LaunchDarkly decides which version of the assistant each shopper gets. The line it builds to: **a guardrail stops one bad answer; a guarded rollout stops the change that's causing them.** It's optional: without it, the AgentCore variations' tools run in the store and nothing else changes.
 
-**How it works.** A Swag Assistant variation with `model.custom.agentcore_gateway` (`standard` or `strict`) has each tool call sent to that gateway, signed with the pod's AWS credentials (`lib/agentcoreGateway.ts`). The gateway calls the store back for the answer at `/api/agentcore/tools/<tool>`, as an OpenAPI target with the store's API key, and checks the answer before the model sees it. The store adds who the shopper is, so the model can't choose whose orders it reads. A blocked call comes back as a JSON-RPC error naming the policy that fired; the store tells the model the result was withheld, shows a note under the reply naming the guardrail and tool, and sends **AgentCore Guardrail Blocked** (`agentcore-guardrail-blocked`), 1 for a block and 0 otherwise, for every tool call through a gateway, on the run's track data (`lib/swagAssistantGateway.ts`). Its average is the share of tool calls AgentCore had to stop, per variation, which is what lets a guarded rollout act on AgentCore's verdicts.
+**How it works.** A Swag Assistant variation with `model.custom.agentcore_gateway` (`standard` or `strict`) has each tool call sent to that gateway, signed with the pod's AWS credentials (`lib/agentcoreGateway.ts`). The gateway calls the store back for the answer at `/api/agentcore/tools/<tool>`, as an OpenAPI target with the store's API key, and checks the answer before the model sees it. The store adds who the shopper is, so the model can't choose whose orders it reads. A blocked call comes back as a JSON-RPC error naming the policy that fired; the store tells the model the result was withheld, shows a note under the reply naming the guardrail and tool, and sends **AgentCore Guardrail Blocked** (`agentcore-guardrail-blocked`), 1 for a block and 0 for an answer, on the run's track data (`lib/swagAssistantGateway.ts`). A call that fails for any other reason (the gateway unreachable, an HTTP error, the tool itself failing) sends nothing, so its average is the share of answered-or-blocked tool calls AgentCore had to stop, per variation, which is what lets a guarded rollout act on AgentCore's verdicts.
 
 Each environment gets two gateways (`agentcore_resources.py`), sharing one policy engine:
 
@@ -235,7 +235,7 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 | **Support Lookup** (`support-lookup`) | Standard plus `lookup-any-order`, which answers with any customer's name and email, standard gateway | 4 |
 | **Standard via AgentCore (strict)** (`standard-agentcore-strict`) | Standard, tools through the strict gateway | 4 |
 
-**The demo script.** You'll be one shopper, Alex Rivera, the whole time, and move Alex between variations in LaunchDarkly. Beats 1, 2 and the first half of 4 are typed in the store's chat. Beats 3 and the rest of 4 are guarded rollouts driven by the demo generator.
+**The demo script.** You'll be one shopper, Alex Rivera, the whole time, and move Alex between variations in LaunchDarkly. Beats 1, 2 and the first half of 4 are typed in the store's chat, and go through the real gateways. Beats 3 and the rest of 4 are guarded rollouts driven by the demo generator, which is simulated: it evaluates the Swag Assistant for made-up shoppers and sends the events a run would, including AgentCore Guardrail Blocked, without calling a model or a gateway. Its block rates are set to match the live chat: about 1 tool call in 200 is blocked on any variation, as a rare false positive. On Support Lookup, once it slips, up to nearly half of the calls go to `lookup-any-order`, and 9 in 10 of those are blocked. So the rollouts work without AgentCore set up, and they show how LaunchDarkly acts on a block rate, not AgentCore catching anything; the typed beats show that.
 
 *Before you start:*
 
@@ -267,8 +267,8 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 
 1. In the Swag Assistant's targeting, set the default rule to **Standard via AgentCore**. Then start a guarded rollout on it to **Concierge Pro**, with automatic rollback on and these metrics: **Add to Cart**, **AgentCore Guardrail Blocked**, and the Accuracy, Relevance and Coherence judges.
 2. In the store, press **Cmd+K** and start **Swag Assistant on Concierge Pro**.
-3. Expect: for the first two minutes the two variations look alike. Then, on Concierge Pro only, Add to Cart drops while tokens and duration climb. AgentCore Guardrail Blocked stays at 0 on both. Within a few minutes LaunchDarkly rolls the rollout back, and the generator stops.
-4. Say: "AgentCore had nothing to block. LaunchDarkly measured what the change did to the business, rolled it out to a few shoppers at a time, and undid it on its own, with no deploy."
+3. Expect: for the first two minutes the two variations look alike. Then, on Concierge Pro only, Add to Cart drops while tokens and duration climb. AgentCore Guardrail Blocked stays near 0, and the same, on both. Within a few minutes LaunchDarkly rolls the rollout back, and the generator stops.
+4. Say: "AgentCore had nothing to block: you saw in beat 2 that every guardrail passes this version. LaunchDarkly measured what the change did to the business, rolled it out to a few shoppers at a time, and undid it on its own, with no deploy."
 
 **Beat 4: better together**
 
@@ -277,8 +277,8 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 3. Expect: the reply says it can't share the order's details. Below it: *AgentCore guardrail blocked personal information in lookup-any-order's result*. The variation line says *Support Lookup*.
 4. Say: "The new tool handed back Diane's name, email and address. AgentCore stopped them reaching Alex."
 5. Now the rollout. Set the default rule to **Standard via AgentCore** again. Start a guarded rollout to **Support Lookup**, with automatic rollback on and **AgentCore Guardrail Blocked** as a metric. Press **Cmd+K** and start **Swag Assistant on Support Lookup**.
-6. Expect: after two minutes, AgentCore Guardrail Blocked climbs on Support Lookup and stays at 0 on Standard via AgentCore. LaunchDarkly rolls it back.
-7. Say: "That's one plus one making three. AgentCore stopped every leak, so no shopper saw one. LaunchDarkly used AgentCore's own blocks as the signal, and removed the change that was causing them."
+6. Expect: after two minutes, AgentCore Guardrail Blocked climbs on Support Lookup and stays near 0 on Standard via AgentCore. LaunchDarkly rolls it back.
+7. Say: "That's one plus one making three. You saw AgentCore stop the leak a moment ago. Here, with simulated shoppers, every block is a leak that would otherwise have reached someone, and LaunchDarkly used the block rate as its signal and removed the change that was causing them, rather than leaving AgentCore to catch it forever."
 
 *Optional, stricter isn't free:*
 
@@ -292,7 +292,7 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 
 **Setting it up**, once:
 
-- **Turn it on for the repository:** set the Actions variable `AGENTCORE_ENABLED` to `true`. Create, Rebuild and Redeploy then run `agentcore_resources.py create`, which makes or updates the environment's gateways and puts `AGENTCORE_GATEWAY_URL_STANDARD`, `AGENTCORE_GATEWAY_URL_STRICT` and a new `AGENTCORE_TOOLS_API_KEY` in the store's Secret; Delete and Rebuild remove them. The step never fails a build: if it can't run, the three values are empty and the store runs the tools itself.
+- **Turn it on for the repository:** set the Actions variable `AGENTCORE_ENABLED` to `true`. Create, Rebuild and Redeploy then run `agentcore_resources.py create`, which makes or updates the environment's gateways and puts `AGENTCORE_GATEWAY_URL_STANDARD`, `AGENTCORE_GATEWAY_URL_STRICT` and `AGENTCORE_TOOLS_API_KEY` in the store's Secret. It keeps the key the store already has, so the serving pods and the gateways agree throughout a redeploy, and makes a new one only for a store with none; Delete and Rebuild remove them. The step never fails a build: if it can't run, the store keeps the values it had, and a store that never had them runs the tools itself.
 - **The workflows' AWS user** needs to create, update and delete AgentCore gateways, gateway targets, policy engines, policies and API key credential providers (`bedrock-agentcore:*`; a credential provider keeps its key in Secrets Manager), and to create, delete and pass the gateways' role, `<namespace>-agentcore-gateway`, with its inline policy.
 - **The pods' role**, `ld-core-demo-eks-pod-identity-role`, needs `bedrock-agentcore:InvokeGateway` on `arn:aws:bedrock-agentcore:us-east-1:<account>:gateway/*-togglewear-*`. It is shared by every demo environment, so it's granted by hand rather than by the build.
 - **Regions:** guardrails in policy are in `us-east-1`, where everything here runs.

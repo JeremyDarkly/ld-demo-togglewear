@@ -98,6 +98,29 @@ test("a tool call through the gateway: its text, a block, or a GatewayError", as
     }),
     GatewayError,
   );
+  // An HTTP error that isn't a policy block, or a 2xx with no tool result,
+  // is a failed call, never an empty answer.
+  for (const [status, payload] of [
+    [403, { message: "Forbidden" }],
+    [503, { message: "Service Unavailable" }],
+    [200, { jsonrpc: "2.0", id: 1 }],
+    [200, { jsonrpc: "2.0", id: 1, result: { content: "not a list" } }],
+  ]) {
+    await assert.rejects(
+      callGatewayTool("https://gw.example/mcp", "get-product-details", {}, { sign, fetchImpl: answering(status, payload) }),
+      GatewayError,
+      `${status} ${JSON.stringify(payload)}`,
+    );
+  }
+  // A tool that legitimately returns nothing is still an answer.
+  assert.deepEqual(
+    await callGatewayTool("https://gw.example/mcp", "get-product-details", {}, {
+      sign,
+      fetchImpl: answering(200, { jsonrpc: "2.0", id: 1, result: { content: [] } }),
+    }),
+    { blocked: false, text: "" },
+  );
+
   await assert.rejects(
     callGatewayTool("https://gw.example/mcp", "get-product-details", {}, {
       sign,

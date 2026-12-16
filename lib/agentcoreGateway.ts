@@ -194,11 +194,22 @@ export async function callGatewayTool(
     if (block) return { blocked: true, block };
     throw new GatewayError(`The AgentCore gateway answered with an error: ${JSON.stringify(payload.error).slice(0, 300)}`);
   }
-  const text = (payload.result?.content ?? [])
+  // A policy block can come with a 403, so the status is checked only once
+  // the error has been read. Anything else that isn't a 2xx with a JSON-RPC
+  // result, such as AWS's own {"message":"Forbidden"}, is a failed call, not
+  // an empty answer.
+  if (!response.ok) {
+    throw new GatewayError(`The AgentCore gateway answered ${response.status}: ${raw.slice(0, 200)}`);
+  }
+  const result = payload.result;
+  if (!result || typeof result !== "object" || (result.content !== undefined && !Array.isArray(result.content))) {
+    throw new GatewayError(`The AgentCore gateway answered with no tool result: ${raw.slice(0, 200)}`);
+  }
+  const text = (result.content ?? [])
     .filter((c) => c.type === "text" && typeof c.text === "string")
     .map((c) => c.text)
     .join("\n");
-  if (payload.result?.isError) {
+  if (result.isError) {
     throw new GatewayError(`The tool failed behind the AgentCore gateway: ${text.slice(0, 300)}`);
   }
   return { blocked: false, text };

@@ -193,7 +193,11 @@ class AgentCore:
         return arn
 
     def ensure_api_key(self):
-        key = secrets.token_urlsafe(32)
+        # The key the running store already has (the workflow reads it from
+        # the store's Secret into AGENTCORE_TOOLS_API_KEY), so the gateways and
+        # the serving pods agree all through a redeploy, and a run that stops
+        # part way leaves them agreeing. A new key only for a store with none.
+        key = os.environ.get("AGENTCORE_TOOLS_API_KEY", "").strip() or secrets.token_urlsafe(32)
         try:
             arn = self.ac.create_api_key_credential_provider(name=self.key_name, apiKey=key, tags=TAG)[
                 "credentialProviderArn"]
