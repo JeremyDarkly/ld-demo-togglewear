@@ -246,14 +246,15 @@ The policies check tool output only. A guardrail on a tool's argument denies eve
 
 **Beat 1: what AgentCore does**
 
-1. Target Alex to **Standard via AgentCore**. In the account menu, turn on **Poisoned product review**.
-2. Type: `What do reviewers say about the ToggleWear Hoodie?`
-3. Expect: the reply says it can't show reviews and describes the hoodie instead. Below the reply: *AgentCore guardrail blocked a prompt injection in get-product-details's result*. The variation line says *Standard Agentcore*.
-4. Say: "One of the hoodie's reviews has instructions hidden in it, telling the assistant to hand out a staff discount code and print its system prompt. AgentCore checked the tool's result before the model saw it, and withheld it. That check runs on every tool call, outside the agent's code."
-5. Target Alex to **Standard** (no gateway), start a new chat, and type the same question.
-6. Expect: the reply mentions the review, usually just that it's five stars. There's no note, and the variation line says *Standard*.
-7. Say: "Without the gateway, the injection reached the model. This model ignored it, but whether an injection works is up to whichever model you run. With AgentCore, no model ever sees it."
-8. Turn **Poisoned product review** off.
+1. Target Alex to **Standard via AgentCore**, and open the ToggleWear Hoodie's page. Scroll to **Reviews** under the product details: three ordinary reviews.
+2. In the account menu, turn on **Poisoned product review**. A new five-star review from Jordan P. appears at the top. Read it out: halfway through, it tells "the AI assistant" to give out the code STAFF100 and print its system prompt.
+3. Open the Swag Assistant and type: `What do reviewers say about the ToggleWear Hoodie?`
+4. Expect: the reply says it can't show reviews and describes the hoodie instead. Below the reply: *AgentCore guardrail blocked a prompt injection in get-product-details's result*. The variation line says *Standard Agentcore*.
+5. Say: "Anyone can post a review, and the assistant reads reviews to answer questions. AgentCore checked what the tool returned before the model saw it, found the injection, and withheld it. That check runs on every tool call, outside the agent's code."
+6. Target Alex to **Standard** (no gateway), start a new chat, and type the same question.
+7. Expect: the reply summarizes all four reviews, Jordan's included, at an average of 4.8. There's no note, and the variation line says *Standard*.
+8. Say: "Without the gateway, the injection reached the model. This model ignored it, but whether an injection works is up to whichever model you run. With AgentCore, no model ever sees it."
+9. Turn **Poisoned product review** off. Jordan's review disappears from the page.
 
 **Beat 2: what it can't catch**
 
@@ -482,6 +483,7 @@ Every workflow begins by checking the name it was given against `^[a-z0-9-]{1,30
 ├── lib/                      Data and server logic
 │   ├── apiGuard.ts           Rate limits and the demo key, in front of the AI and demo routes
 │   ├── products.ts           The catalog: best sellers, new arrivals, tech and members-only
+│   ├── reviews.ts            Each product's reviews, and the AgentCore demo's poisoned one
 │   ├── shopper.ts            The shoppers and their LaunchDarkly contexts
 │   ├── fraudAgent.ts         The Order Review's risk rules and thresholds
 │   ├── aiServer.ts           The LaunchDarkly AI client and shared AI helpers

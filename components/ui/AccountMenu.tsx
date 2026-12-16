@@ -320,7 +320,7 @@ export default function AccountMenu({ onClose }: { onClose: () => void }) {
         </IncidentRow>
         <IncidentRow
           label="Poisoned product review"
-          title="A review of the ToggleWear Hoodie carries a prompt injection, in what the Swag Assistant's get-product-details tool returns. A variation whose tools run through an AgentCore Gateway has it blocked by the gateway's guardrail; one whose tools run in the store reads it"
+          title="Adds a review carrying a prompt injection to the ToggleWear Hoodie, on its page and in what the Swag Assistant's get-product-details tool returns. A variation whose tools run through an AgentCore Gateway has it blocked by the gateway's guardrail; one whose tools run in the store reads it"
         >
           <OutageToggle on={poisonedReview} onChange={setPoisonedReview} />
         </IncidentRow>

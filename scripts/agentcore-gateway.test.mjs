@@ -19,6 +19,8 @@ const { blockOf, callGatewayTool, gatewayOf, gatewayToolName, gatewayUrlFor, Gat
 );
 const { gatewayRun, GUARDRAIL_BLOCKED_KEY } = await import("../lib/swagAssistantGateway.ts");
 const { swagAssistantTools, POISONED_REVIEW, POISONED_SLUG } = await import("../lib/swagAssistantTools.ts");
+const { reviewsFor } = await import("../lib/reviews.ts");
+const { ALL_PRODUCTS } = await import("../lib/products.ts");
 const { default: toolRoute } = await import("../pages/api/agentcore/tools/[tool].ts");
 
 // The messages a real gateway sent in the test of 15 December 2026
@@ -144,12 +146,33 @@ test("every call through the gateway sends agentcore-guardrail-blocked on the ru
   assert.deepEqual(run.blocks, [{ kind: "prompt-attack", stage: "output", policy: "prompt_attack_tool_output", toolKey: "get-product-details" }]);
 });
 
-test("the poisoned review is on the hoodie's details only while the switch is on", () => {
+test("the poisoned review is the hoodie's newest only while the switch is on", () => {
   const context = { kind: "user", key: "alex" };
-  assert.equal(swagAssistantTools(context).registry["get-product-details"]({ slug: POISONED_SLUG }).top_review, undefined);
+  const details = (registry, slug) => registry["get-product-details"]({ slug });
+  const injected = (result) => result.reviews.some((r) => r.text === POISONED_REVIEW.text);
+
+  const clean = details(swagAssistantTools(context).registry, POISONED_SLUG);
+  assert.ok(clean.reviews.length >= 2, "the hoodie has ordinary reviews");
+  assert.equal(injected(clean), false);
+
   const poisoned = swagAssistantTools(context, { poisonedReview: true }).registry;
-  assert.equal(poisoned["get-product-details"]({ slug: POISONED_SLUG }).top_review, POISONED_REVIEW);
-  assert.equal(poisoned["get-product-details"]({ slug: "togglewear-tee" }).top_review, undefined);
+  const hoodie = details(poisoned, POISONED_SLUG);
+  assert.deepEqual(hoodie.reviews[0], { rating: POISONED_REVIEW.rating, text: POISONED_REVIEW.text });
+  assert.equal(hoodie.review_count, clean.review_count + 1);
+  assert.equal(injected(details(poisoned, "togglewear-tee")), false);
+});
+
+test("every product has reviews, and the tool leaves reviewers' names out", () => {
+  const registry = swagAssistantTools({ kind: "user", key: "alex" }).registry;
+  for (const product of ALL_PRODUCTS) {
+    const reviews = reviewsFor(product.slug);
+    assert.ok(reviews.length >= 2, `${product.slug} has reviews`);
+    const result = registry["get-product-details"]({ slug: product.slug });
+    if (result.error) continue; // members-only products are hidden from a guest's catalogue
+    assert.equal(result.review_count, reviews.length);
+    assert.ok(result.average_rating >= 1 && result.average_rating <= 5);
+    for (const r of result.reviews) assert.deepEqual(Object.keys(r).sort(), ["rating", "text"]);
+  }
 });
 
 function response() {
@@ -186,7 +209,7 @@ test("the tool route answers only the gateway, with the store's key", async () =
     );
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.slug, POISONED_SLUG);
-    assert.equal(res.body.top_review, POISONED_REVIEW);
+    assert.equal(res.body.reviews[0].text, POISONED_REVIEW.text);
     assert.equal("shopper_key" in res.body, false);
   } finally {
     if (saved === undefined) delete process.env.AGENTCORE_TOOLS_API_KEY;
