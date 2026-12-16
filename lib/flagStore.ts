@@ -12,8 +12,9 @@ import type {
 // targeting as well as evaluate it.
 //
 // That is how the generator knows a guarded rollout is over without an API
-// key. While one runs, the flag's default rule is a percentage rollout; once
-// it completes or is rolled back, the rule serves a single variation again.
+// key. While one runs, the rule it was started on (the default rule or a
+// targeting rule) is a percentage rollout; once it completes or is rolled
+// back, that rule serves a single variation again.
 // results_generator.py asks the REST API the same question, which needs a key
 // the browser-facing app must never hold — whereas the SDK already streams
 // every change to the flag into this store.
@@ -72,10 +73,15 @@ export class FlagStore implements LDFeatureStore {
     return "memory";
   }
 
-  // Whether the flag is on with a percentage rollout on its default rule,
-  // which is what a guarded rollout is while it runs.
+  // Whether the flag is on with a percentage rollout on its default rule or
+  // on one of its targeting rules, which is what a guarded rollout is while
+  // it runs. LaunchDarkly lets one be started on either, and a presenter who
+  // adds a rule for it, matching every shopper, means the same thing.
   rolloutRunning(flagKey: string) {
-    const flag = this.data.features?.[flagKey];
-    return Boolean(flag && !flag.deleted && flag.on && flag.fallthrough?.rollout);
+    const flag = this.data.features?.[flagKey] as
+      | { deleted?: boolean; on?: boolean; fallthrough?: { rollout?: unknown }; rules?: { rollout?: unknown }[] }
+      | undefined;
+    if (!flag || flag.deleted || !flag.on) return false;
+    return Boolean(flag.fallthrough?.rollout || flag.rules?.some((rule) => rule.rollout));
   }
 }
