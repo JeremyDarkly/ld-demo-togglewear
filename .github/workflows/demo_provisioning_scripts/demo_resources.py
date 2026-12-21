@@ -2909,7 +2909,9 @@ AGENT_OPTIMIZATIONS = [
                        'reviewer should check first, in three or four sentences.',
           'threshold': 0.75},
          {'statement': 'Every fact in the note comes from the case summary or the '
-                       'specialists\' reports, with nothing assumed or invented.',
+                       'specialists\' reports, with nothing assumed or invented. The check '
+                       'it suggests for the reviewer may go beyond them, as long as it '
+                       'follows from a signal they give.',
           'threshold': 0.75},
      ],
      'judges': [],
