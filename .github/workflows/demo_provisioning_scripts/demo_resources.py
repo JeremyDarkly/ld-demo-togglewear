@@ -2621,10 +2621,14 @@ AGENT_CONFIGS = [
            _HAIKU, 300,
            _ORDER_REVIEW_OPENING
            + "An order has just been held or declined, and you write the case note a person on "
-             "the review team will pick it up from. In three or four sentences: the decision, "
-             "each signal that drove it and its points, what the account history adds, and the "
-             "one thing the reviewer should check first. Write for a colleague, not the "
-             "shopper. Plain text, no markdown."),
+             "the review team will pick it up from. In three or four short sentences, one "
+             "point to a sentence: the decision, each signal that drove it and its points, "
+             "what the account history adds, and the one thing the reviewer should check "
+             "first. Use only what the case summary and the specialists' reports say: give "
+             "each signal's reason as they give it, without guessing at the shopper's intent, "
+             "and make the check one the reviewer can do from the order and the account "
+             "history in front of them. Write for a colleague, not the shopper. Plain text, "
+             "no markdown."),
 ]
 
 
