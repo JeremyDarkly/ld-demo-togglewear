@@ -12,6 +12,7 @@ export type GeneratorId =
   | "orderPipeline"
   | "stylistUpgrade"
   | "stylistRegression"
+  | "stylistShadowTraffic"
   | "announcementOffer"
   | "upsellPicks"
   | "expressCheckout"
@@ -19,7 +20,7 @@ export type GeneratorId =
   | "cardTesting"
   | "recommendationsOutage";
 
-export type GeneratorGroup = "Guarded releases" | "Experiments" | "Triggers";
+export type GeneratorGroup = "Guarded releases" | "Shadow tests" | "Experiments" | "Triggers";
 
 export type GeneratorInfo = {
   id: GeneratorId;
@@ -94,6 +95,22 @@ export const GENERATORS: GeneratorInfo[] = [
     purpose: "Shows LaunchDarkly rolling back a model whose answers got worse, which errors and latency alone would never catch.",
     before: "Set the Personal Stylist's default rule back to Claude Sonnet 4.6, then start a guarded rollout to Claude Opus 5.5 on it, with Stylist Suggestion Added among its metrics and automatic rollback. The generator waits for it.",
     stops: "When LaunchDarkly rolls the config back.",
+  },
+  // Unlike every other generator, this one is not made-up events: it asks
+  // the store's own Personal Stylist route for real notes, so the model, the
+  // judges and any shadow test on the config really run, and cost what they
+  // cost on Bedrock.
+  {
+    id: "stylistShadowTraffic",
+    group: "Shadow tests",
+    flag: "AI",
+    flagKey: "personal-stylist",
+    name: "Personal Stylist shadow traffic",
+    kind: "AI Config shadow test",
+    does: "Asks the store's Personal Stylist for real notes, about ten a minute, each for a new shopper and a random product. Every note is a real model call and is judged, and a shadow test on the config runs on them.",
+    purpose: "Gives a shadow test real requests to run on, so its Monitoring tab compares the candidate with the live model when no one is shopping.",
+    before: "Add a shadow test to the Personal Stylist in LaunchDarkly, or start this first to build a baseline. Each note is a real Bedrock call, plus one for each judge and each shadow.",
+    stops: "After 30 minutes, or when stopped.",
   },
   {
     id: "announcementOffer",
@@ -171,6 +188,7 @@ export const GENERATORS: GeneratorInfo[] = [
 
 export const GENERATOR_GROUPS: GeneratorGroup[] = [
   "Guarded releases",
+  "Shadow tests",
   "Experiments",
   "Triggers",
 ];

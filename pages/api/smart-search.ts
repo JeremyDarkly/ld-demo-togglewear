@@ -207,7 +207,10 @@ async function handler(
     });
 
     try {
-      await aiConfig({ key: SMART_SEARCH_KEY, handler, skipJudges: true }).invoke(query, context, variables);
+      // skipShadows until this route has a shadow handler of its own
+      // (shadowHandlers, lib/aiServer.ts): the SDK would run a shadow test's
+      // variation on this route's handler, which writes the shopper's reply.
+      await aiConfig({ key: SMART_SEARCH_KEY, handler, skipJudges: true, skipShadows: true }).invoke(query, context, variables);
     } catch (err) {
       agentRun.fail(err);
       if (err instanceof UnusableAnswer) {

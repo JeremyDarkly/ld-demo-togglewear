@@ -2,9 +2,10 @@ import type { LDClient, LDContext } from "@launchdarkly/node-server-sdk";
 import { LDObserve } from "@launchdarkly/observability-node";
 import { inspectConfig, makeRunTrackData } from "@launchdarkly/ai-node";
 import { getAiClient } from "@/lib/aiServer";
+import { DEMO_KEY_HEADER } from "@/lib/apiGuard";
 import { rolloutRunning } from "@/lib/ldServer";
 import { PERSONAL_STYLIST_KEY } from "@/lib/personalStylist";
-import { BEST_SELLERS } from "@/lib/products";
+import { ALL_PRODUCTS, BEST_SELLERS } from "@/lib/products";
 import type { GeneratorStatus } from "@/lib/generator/catalog";
 import {
   botContext,
@@ -24,6 +25,10 @@ import {
 export type Run = {
   client: LDClient;
   signal: AbortSignal;
+  // The port this server took the Start request on, for a generator that
+  // calls the store's own routes. Read off the request rather than PORT,
+  // which next dev does not set and a laptop may have something else on.
+  port?: number;
   update: (patch: Partial<GeneratorStatus>) => void;
 };
 
@@ -510,6 +515,123 @@ function stylistUpgrade(failing: boolean): Scenario {
 const stylistUpgradeHealthy = stylistUpgrade(false);
 const stylistUpgradeFailing = stylistUpgrade(true);
 
+// ------------------------------ Personal Stylist shadow traffic, AI Config
+
+// A shadow test runs only when the app really calls the config, and only on
+// the requests it samples, so the made-up events above give it nothing to
+// run on. This one asks the store's own route for notes, over HTTP from
+// inside the pod, so everything a shopper's product page sets off happens:
+// the guard, the note cache, the model call, the judges and any shadow test
+// on the rule that serves the note.
+//
+// Each request is for a new shopper, because the note cache is kept by
+// shopper and product, and a shadow test samples by context: the same few
+// shoppers would hit the cache, and be sampled in or out for good.
+//
+// About ten notes a minute, one at a time. That is under the route's own
+// cap (LIMITS.ai, 40 a minute across the store), which is the store's only
+// control on Bedrock spending, so the generator goes through it like any
+// other caller rather than around it, and waits when it is told to.
+const SHADOW_TRAFFIC_LIMIT_MS = 30 * 60_000;
+const SHADOW_TRAFFIC_INTERVAL_MS = 6_000;
+// In a row, before the generator gives up on a store it cannot reach, a
+// config that is off or a route that keeps failing, rather than calling it
+// for half an hour.
+const SHADOW_TRAFFIC_GIVE_UP = 5;
+// The route reads who a shopper is from the store's own four, so every made-up
+// one is a guest, and a guest is refused a members-only product.
+const SHADOW_TRAFFIC_PRODUCTS = ALL_PRODUCTS.filter((p) => !p.membersOnly);
+
+const stylistShadowTraffic: Scenario = async (run) => {
+  // Stopped by the user, or at the deadline: a note being written or a wait
+  // in progress at 30 minutes is cut off too, rather than run past it.
+  const signal = AbortSignal.any([run.signal, AbortSignal.timeout(SHADOW_TRAFFIC_LIMIT_MS)]);
+  const url = `http://127.0.0.1:${run.port ?? process.env.PORT ?? 3000}/api/personal-stylist`;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (process.env.DEMO_API_SECRET) headers[DEMO_KEY_HEADER] = process.env.DEMO_API_SECRET;
+
+  run.update({ state: "running", detail: "Asking the Personal Stylist for notes." });
+  let sent = 0;
+  let written = 0;
+  let failed = 0;
+  let unreachable = 0;
+  let off = 0;
+  let failedInARow = 0;
+  const tally = () => `${written} notes written, ${failed} failed.`;
+
+  const notes = async (): Promise<string> => {
+    for (;;) {
+      const started = Date.now();
+      const product = pick(SHADOW_TRAFFIC_PRODUCTS);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { ...headers, "x-ld-context": JSON.stringify(shopperContext()) },
+          body: JSON.stringify({ slug: product.slug }),
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        unreachable += 1;
+        if (unreachable >= SHADOW_TRAFFIC_GIVE_UP) {
+          return `Could not reach the store's Personal Stylist route at ${url}.`;
+        }
+        await sleep(SHADOW_TRAFFIC_INTERVAL_MS, signal);
+        continue;
+      }
+      unreachable = 0;
+      sent += 1;
+
+      if (res.status === 401 || res.status === 503) {
+        return "The store refused the generator's calls. Check DEMO_API_SECRET on the server.";
+      }
+      if (res.status === 429) {
+        const wait = Number(res.headers.get("retry-after")) || 10;
+        run.update({ sent, detail: `${tally()} Waiting for the store's AI rate limit.` });
+        await sleep(wait * 1000, signal);
+        continue;
+      }
+
+      const body = (await res.json().catch(() => null)) as { note?: unknown } | null;
+      // A body cut off at the deadline is not a failed note.
+      signal.throwIfAborted();
+      if (res.ok && body?.note) {
+        written += 1;
+        off = 0;
+      } else if (res.ok) {
+        // The route answers { note: null } when the config is off.
+        off += 1;
+        if (off >= SHADOW_TRAFFIC_GIVE_UP) {
+          return `The Personal Stylist is switched off, so there are no notes to shadow. ${tally()}`;
+        }
+      } else {
+        failed += 1;
+        failedInARow += 1;
+        // A failed served call starts no shadow run, so there is nothing for
+        // a shadow test to compare while the route keeps failing.
+        if (failedInARow >= SHADOW_TRAFFIC_GIVE_UP) {
+          run.update({ sent });
+          return `The Personal Stylist failed ${failedInARow} times in a row (HTTP ${res.status}), so no shadow test can run on it. The store's errors in LaunchDarkly Observability say why. ${tally()}`;
+        }
+      }
+      if (res.ok) failedInARow = 0;
+
+      run.update({ sent, detail: `${tally()} A shadow test on the Personal Stylist runs on these.` });
+      await sleep(Math.max(0, SHADOW_TRAFFIC_INTERVAL_MS - (Date.now() - started)), signal);
+    }
+  };
+
+  try {
+    return await notes();
+  } catch (error) {
+    // The deadline, not the user, stopped it.
+    if (run.signal.aborted || !signal.aborted) throw error;
+    run.update({ sent });
+    return `Stopped after 30 minutes. ${tally()}`;
+  }
+};
+
 // --------------------------------------------------- 08 to 11 experiments
 //
 // Each visitor is evaluated once and walks the purchase funnel with odds set
@@ -850,6 +972,7 @@ export const SCENARIOS = {
   orderPipeline,
   stylistUpgrade: stylistUpgradeHealthy,
   stylistRegression: stylistUpgradeFailing,
+  stylistShadowTraffic,
   announcementOffer,
   upsellPicks,
   expressCheckout,

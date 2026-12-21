@@ -5,9 +5,12 @@ import {
   initClient,
   makeRunTrackData,
   runJudge,
+  runShadow,
+  type AiConfigRep,
   type JudgeTask,
   type LDContext,
   type ProviderHandler,
+  type ShadowTask,
   type TokenUsage,
   type TrackData,
 } from "@launchdarkly/ai-node";
@@ -25,7 +28,7 @@ import "@langchain/fireworks";
 // And for LangChain's OpenAI model, which a variation on an Azure AI Foundry
 // model config runs on (lib/langchainModel.ts).
 import "@langchain/openai";
-import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, sendJevJudge } from "@/lib/jevJudge";
+import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, jevStandIn, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";
 
@@ -319,6 +322,126 @@ async function judgeReply(
   // The reply's track data, which every task carries, for Jev's scores.
   const replyTrackData = tasks![0].parentTrackData;
   return llm.concat(sendJevJudge(getClient(), context, jev, replyTrackData, await jevAsked, llm, replaced));
+}
+
+// The handlers a shadow run of a route's config gets, for runShadow(). A
+// shadow test sends a share of the requests a rule serves to a second
+// variation as well, in the background, scores its answer with its own
+// judges and throws the answer away. The SDK would run it on the handlers
+// the route gave invoke(), and those cannot take it: storeHandlers refuses
+// any variation but the one the route inspected, and each route's handler
+// writes the answer, the trace and the store's own events for the reply
+// the shopper sees. So a route asks invoke() for its shadows with
+// skipShadows, and runs them here on a handler of their own: just the
+// model call and the parsing, with nothing written anywhere but what the
+// SDK sends itself, under $ld:ai-shadow: keys.
+//
+// runShadow() picks the judges' handlers from the same list, so any config
+// other than the route's own, which is a judge, goes to the LangChain
+// handler judge() runs them on. The shadow's own call is told apart by the
+// track data the SDK hands every handler, whose configKey is the config
+// being run.
+//
+// Tokens an unusable shadow answer spent are not sent: the SDK sends a
+// shadow's own events, and does not take them from a handler that throws.
+export function shadowHandlers(configKey: string, run: HandlerFn): ProviderHandler[] {
+  judgeHandlers ??= [createLangChainMessagesHandler()];
+  const forJudges = judgeHandlers;
+  const shadow: HandlerFn = (config, input, toolHandlers, vars, history) =>
+    runTrackDataOf(vars).configKey === configKey
+      ? run(config, input, toolHandlers, vars, history)
+      : forJudges[0](config, input, toolHandlers, shadowJudgeVariables(vars), history);
+  return [createHandler(["*", "messages"], shadow), ...forJudges];
+}
+
+// The extra attributes the SDK's handler packages copy onto the span they
+// open (setLdSpanAttributes), under the symbol the SDK keeps them on.
+const SPAN_ATTRIBUTES_KEY = Symbol.for("@launchdarkly/ai-server:span-attributes");
+
+type ShadowTrackData = TrackData & { isShadow?: boolean; shadowRequestId?: string; primaryVariationKey?: string };
+
+// A shadow's judge as the LangChain handler gets it, with the shadow's
+// attributes for its invoke_agent span. The SDK marks the shadow's own span
+// launchdarkly.is_shadow, and tells each of its judges it is judging a
+// shadow in their track data, but gives the judges' spans none of the
+// shadow's attributes, so on a trace they read as the served note's judges.
+// The symbol is the SDK's own, not a documented option, so a release that
+// renames it only loses the marking: the judge still runs and scores.
+function shadowJudgeVariables(vars: Record<string, unknown> | undefined) {
+  const ld = runTrackDataOf(vars) as ShadowTrackData;
+  if (!vars || !ld.isShadow) return vars;
+  return {
+    ...vars,
+    [SPAN_ATTRIBUTES_KEY]: {
+      "launchdarkly.is_shadow": true,
+      "launchdarkly.shadow.request.id": ld.shadowRequestId ?? "",
+      "launchdarkly.shadow.primary.variation.key": ld.primaryVariationKey ?? "",
+    },
+  } as Record<string, unknown>;
+}
+
+// Runs the shadows a route's invoke() handed back, for the route not to wait
+// on (it resolves once all have finished, for the tests): the shopper has their answer first, and a shadow's never reaches
+// them. Each shadow's judges read judgeInput, the same input judge() gives
+// the served reply's, so the two variations' scores come from the same
+// rubric on the same data. The SDK gives judges the shadow's userInput,
+// which is the prompt the route asked invoke() with; the routes' handlers
+// build their messages from the variables instead, so swapping it changes
+// only what the judges read.
+//
+// Like the judges, outside the route's trace: saving a conversation to a
+// dataset takes the invoke_agent span that finished last, which would be
+// the shadow's. The shadow's spans carry the served run's ID, and are
+// marked launchdarkly.is_shadow. A shadow that fails is the SDK's to
+// record, as a shadow error, and is only logged here.
+//
+// The ai-judge-jev config's policy holds for a shadow's judges as for the
+// served reply's (judge()): on jev-only, Jev answers for the Accuracy,
+// Relevance and Coherence judges (jevShadowJudges), so the two variations
+// are scored the same way. On jev-alongside the LLM judges score the shadow
+// and Jev is not asked: its own jev-* metrics have no shadow keys.
+export function runShadows(
+  tasks: ShadowTask[] | undefined,
+  handlers: ProviderHandler[],
+  judgeInput: string,
+): Promise<void> {
+  return Promise.all(
+    (tasks ?? []).map(async (task) => {
+      const judgeKeys = (task.config.judgeConfiguration?.judges ?? []).map((j) => j.key);
+      const jev = judgeKeys.some((k) => k in JEV_STANDS_FOR) ? await jevJudgeFor(task.context).catch(() => null) : null;
+      const shadowHandlers =
+        jev?.mode === "jev-only" ? [jevShadowJudges(jev.config, judgeKeys, judgeInput, handlers[0]), ...handlers] : handlers;
+      const result = await otelContext.with(ROOT_CONTEXT, () =>
+        runShadow({ ...task, userInput: judgeInput }, shadowHandlers),
+      );
+      if (result.error) {
+        console.warn(`Shadow ${task.meta.variationKey ?? "?"} of ${task.configKey} failed: ${result.error}`);
+      }
+    }),
+  ).then(() => {});
+}
+
+// A shadow's handler, on jev-only, that answers each judge Jev stands for
+// with Jev's stand-in score (jevStandIn) as the judge's own reply, so the SDK
+// sends it under that judge's shadow metric, as judge() sends the served
+// reply's on the judge's metric. Jev is asked once per shadow, about the
+// questions of every judge attached, and a Jev that cannot answer fails
+// those judges, which the SDK logs. Any other call goes on to next.
+function jevShadowJudges(
+  jevConfig: AiConfigRep,
+  judgeKeys: string[],
+  judgeInput: string,
+  next: ProviderHandler,
+): ProviderHandler {
+  let asked: ReturnType<typeof askJevJudge> | undefined;
+  return createHandler(["*", "messages"], async (config, input, toolHandlers, vars, history) => {
+    const judgeKey = runTrackDataOf(vars).configKey;
+    if (!judgeKey || !(judgeKey in JEV_STANDS_FOR)) return next(config, input, toolHandlers, vars, history);
+    asked ??= askJevJudge(jevConfig, judgeInput, String(vars?.response_to_evaluate ?? ""), undefined, jevQuestionsFor(judgeKeys));
+    const standIn = jevStandIn(await asked, judgeKey);
+    if (!standIn) throw new Error(`Jev was not asked the questions for ${judgeKey}`);
+    return { output: JSON.stringify({ score: standIn.score, reasoning: `Jev's stand-in for ${judgeKey}` }) };
+  });
 }
 
 // The shopper as a "data:" line, for the judges: the prompt is told their

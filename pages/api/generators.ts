@@ -26,7 +26,7 @@ export default async function handler(
     if (!isGeneratorId(id) || (action !== "start" && action !== "stop")) {
       return res.status(400).json({ error: "Expected an id and start or stop" });
     }
-    if (action === "start") await startGenerator(id);
+    if (action === "start") await startGenerator(id, req.socket.localPort);
     else stopGenerator(id);
   } else if (req.method !== "GET") {
     res.setHeader("Allow", "GET, POST");
