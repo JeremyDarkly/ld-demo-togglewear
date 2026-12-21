@@ -18,9 +18,18 @@ import type {
 // results_generator.py asks the REST API the same question, which needs a key
 // the browser-facing app must never hold — whereas the SDK already streams
 // every change to the flag into this store.
+// What the data source passes to init() with the flags: the environment's
+// id, from the stream's headers. The SDK's own store keeps it for
+// getInitMetaData(), which the AI SDK reads to put the environment's id on
+// each run's track data and spans (launchdarkly.environment.id). A shadow
+// test's spans need it: Monitoring finds them by it, since a shadow's span
+// has no flag evaluation event to find it by.
+type InitMetadata = Parameters<LDFeatureStore["init"]>[2];
+
 export class FlagStore implements LDFeatureStore {
   private data: LDFeatureStoreDataStorage = {};
   private initCalled = false;
+  private initMetadata: InitMetadata;
 
   get(
     kind: DataKind,
@@ -39,10 +48,15 @@ export class FlagStore implements LDFeatureStore {
     callback(result);
   }
 
-  init(allData: LDFeatureStoreDataStorage, callback: (err?: Error) => void) {
+  init(allData: LDFeatureStoreDataStorage, callback: (err?: Error) => void, initMetadata?: InitMetadata) {
     this.data = allData;
     this.initCalled = true;
+    this.initMetadata = initMetadata;
     callback();
+  }
+
+  getInitMetaData() {
+    return this.initMetadata;
   }
 
   delete(kind: DataKind, key: string, version: number, callback: () => void) {

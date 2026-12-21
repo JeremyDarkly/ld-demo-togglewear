@@ -310,6 +310,7 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Personal Stylist on Opus 5.5 (rolls back) | AI | Opus's judge scores and shoppers' adds slip after four minutes, and LaunchDarkly rolls it back |
 | | Swag Assistant on Concierge Pro | AI | Safe, but slower, dearer and selling less after two minutes; AgentCore blocks nothing and LaunchDarkly rolls it back on Add to Cart ([AgentCore guardrails](#agentcore-guardrails)) |
 | | Swag Assistant on Support Lookup | AI | AgentCore blocks Support Lookup's leaked orders after two minutes, and LaunchDarkly rolls it back on the block rate |
+| Shadow tests | Personal Stylist shadow traffic | AI | Real notes from the store's own Personal Stylist route, about ten a minute for new guest shoppers, so a shadow test on the config has requests to run on. Stops after 30 minutes |
 | Experiments | Announcement Banner Offer | 08 | 3,000 guests, about 30 seconds |
 | | Complete Your Look Picks | 09 | 3,000 shoppers, about 30 seconds |
 | | Express Checkout | 10 | 3,000 shoppers through the funnel, about 30 seconds |
@@ -318,6 +319,8 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Recommendation Engine | 14 | Recommendations time out until the trigger switches to Best Sellers |
 
 The guarded-release generators wait for you to start the rollout in LaunchDarkly, then send traffic until it finishes or rolls back.
+
+Every generator but one sends made-up events and calls no model, which keeps a demo free and its outcome certain. **Personal Stylist shadow traffic** is the exception. A shadow test only runs when the store really calls the config, so this generator posts to the store's own `/api/personal-stylist`. Each request runs the served model and its judges, and a shadow test on the config adds the shadow variation's call and its judges, all billed by Bedrock and counted as AI runs. Each request is for a new guest shopper, so the note cache never answers and the shadow test samples at its configured rate. It stays under the route's AI rate limit, and it stops early if the store can't be reached, the config is off, or five notes fail in a row.
 
 ### Observability
 

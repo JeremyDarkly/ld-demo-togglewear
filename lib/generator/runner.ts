@@ -35,7 +35,7 @@ export function generatorStatuses(): GeneratorStatus[] {
   return GENERATORS.map(({ id }) => runs.get(id)?.status ?? idle(id));
 }
 
-export async function startGenerator(id: GeneratorId) {
+export async function startGenerator(id: GeneratorId, port?: number) {
   const existing = runs.get(id);
   if (existing && isActive(existing.status.state)) return;
 
@@ -81,7 +81,7 @@ export async function startGenerator(id: GeneratorId) {
     return;
   }
 
-  asGenerator(() => SCENARIOS[id]({ client, signal: controller.signal, update }))
+  asGenerator(() => SCENARIOS[id]({ client, signal: controller.signal, update, port }))
     .then((detail) => end("done", detail))
     .catch((error) => {
       if (controller.signal.aborted) return;

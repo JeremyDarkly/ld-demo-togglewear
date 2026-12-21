@@ -401,7 +401,10 @@ async function handler(
 
     let ran: Awaited<ReturnType<ReturnType<typeof aiConfig>["invoke"]>>;
     try {
-      ran = await aiConfig({ key: CONFIG_KEY, handler, toolHandlers: registry, skipJudges: true })
+      // skipShadows until this route has a shadow handler of its own
+      // (shadowHandlers, lib/aiServer.ts): the SDK would run a shadow test's
+      // variation on this route's handler, which writes the shopper's reply.
+      ran = await aiConfig({ key: CONFIG_KEY, handler, toolHandlers: registry, skipJudges: true, skipShadows: true })
         .invoke(question.text, context, variables);
     } catch (err) {
       agentRun.fail(err);
