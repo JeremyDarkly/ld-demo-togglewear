@@ -287,12 +287,21 @@ export function startAgentRun(
 // conversation, which has the shopper's transcript. Its own conversation id
 // keeps it out of the served one in Conversations. No activity feed line
 // either: the shopper never sees a shadow's answer.
-export async function shadowModelCall<T extends { response: AIMessage; usage?: TokenUsage; output: string }>(
+//
+// call is the model call and parse turns its response into the answer the
+// judges read, throwing an UnusableAnswer when there is none. A response a
+// content filter withheld is refused before it is parsed, with
+// ContentFiltered, as modelCall refuses one for the served answer, so a
+// shadow is not scored on a reply the shopper would never have been shown.
+// Unlike modelCall, no ai-content-filtered is sent: the SDK records the
+// shadow's failure itself, on its $ld:ai-shadow: keys.
+export async function shadowModelCall(
   agentName: string,
   model: string,
   variables: Record<string, unknown> | undefined,
-  call: () => Promise<T>,
-): Promise<T> {
+  call: () => Promise<{ response: AIMessage; usage?: TokenUsage }>,
+  parse: (response: AIMessage) => string,
+): Promise<{ response: AIMessage; usage?: TokenUsage; output: string }> {
   const tracer = trace.getTracer("togglewear-ai");
   const base = { "gen_ai.conversation.id": `shadow-${randomUUID()}` };
   const run = tracer.startSpan(`invoke_agent ${agentName}`, {
@@ -318,14 +327,18 @@ export async function shadowModelCall<T extends { response: AIMessage; usage?: T
     trace.setSpan(context.active(), run),
   );
   try {
-    const result = await call();
-    const usage = result.usage && {
-      "gen_ai.usage.input_tokens": result.usage.input,
-      "gen_ai.usage.output_tokens": result.usage.output,
+    const { response, usage } = await call();
+    const tokens = usage && {
+      "gen_ai.usage.input_tokens": usage.input,
+      "gen_ai.usage.output_tokens": usage.output,
     };
-    span.setAttributes({ "gen_ai.output.messages": JSON.stringify([replyMessage(result.response)]), ...usage });
-    run.setAttributes({ "gen_ai.output.messages": JSON.stringify([text("assistant", result.output)]), ...usage });
-    return result;
+    span.setAttributes({ ...tokens });
+    const filtered = contentFilterOf(response);
+    if (filtered) throw new ContentFiltered(filtered, textOf(response), usage);
+    span.setAttributes({ "gen_ai.output.messages": JSON.stringify([replyMessage(response)]) });
+    const output = parse(response);
+    run.setAttributes({ "gen_ai.output.messages": JSON.stringify([text("assistant", output)]), ...tokens });
+    return { response, usage, output };
   } catch (err) {
     for (const failed of [span, run]) {
       failed.recordException(err as Error);

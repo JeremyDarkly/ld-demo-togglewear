@@ -6,6 +6,7 @@ import {
   makeRunTrackData,
   runJudge,
   runShadow,
+  type AiConfigRep,
   type JudgeTask,
   type LDContext,
   type ProviderHandler,
@@ -27,7 +28,7 @@ import "@langchain/fireworks";
 // And for LangChain's OpenAI model, which a variation on an Azure AI Foundry
 // model config runs on (lib/langchainModel.ts).
 import "@langchain/openai";
-import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, sendJevJudge } from "@/lib/jevJudge";
+import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, jevStandIn, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";
 
@@ -393,22 +394,54 @@ function shadowJudgeVariables(vars: Record<string, unknown> | undefined) {
 // the shadow's. The shadow's spans carry the served run's ID, and are
 // marked launchdarkly.is_shadow. A shadow that fails is the SDK's to
 // record, as a shadow error, and is only logged here.
+//
+// The ai-judge-jev config's policy holds for a shadow's judges as for the
+// served reply's (judge()): on jev-only, Jev answers for the Accuracy,
+// Relevance and Coherence judges (jevShadowJudges), so the two variations
+// are scored the same way. On jev-alongside the LLM judges score the shadow
+// and Jev is not asked: its own jev-* metrics have no shadow keys.
 export function runShadows(
   tasks: ShadowTask[] | undefined,
   handlers: ProviderHandler[],
   judgeInput: string,
 ): Promise<void> {
   return Promise.all(
-    (tasks ?? []).map((task) =>
-      otelContext
-        .with(ROOT_CONTEXT, () => runShadow({ ...task, userInput: judgeInput }, handlers))
-        .then((result) => {
-          if (result.error) {
-            console.warn(`Shadow ${task.meta.variationKey ?? "?"} of ${task.configKey} failed: ${result.error}`);
-          }
-        }),
-    ),
+    (tasks ?? []).map(async (task) => {
+      const judgeKeys = (task.config.judgeConfiguration?.judges ?? []).map((j) => j.key);
+      const jev = judgeKeys.some((k) => k in JEV_STANDS_FOR) ? await jevJudgeFor(task.context).catch(() => null) : null;
+      const shadowHandlers =
+        jev?.mode === "jev-only" ? [jevShadowJudges(jev.config, judgeKeys, judgeInput, handlers[0]), ...handlers] : handlers;
+      const result = await otelContext.with(ROOT_CONTEXT, () =>
+        runShadow({ ...task, userInput: judgeInput }, shadowHandlers),
+      );
+      if (result.error) {
+        console.warn(`Shadow ${task.meta.variationKey ?? "?"} of ${task.configKey} failed: ${result.error}`);
+      }
+    }),
   ).then(() => {});
+}
+
+// A shadow's handler, on jev-only, that answers each judge Jev stands for
+// with Jev's stand-in score (jevStandIn) as the judge's own reply, so the SDK
+// sends it under that judge's shadow metric, as judge() sends the served
+// reply's on the judge's metric. Jev is asked once per shadow, about the
+// questions of every judge attached, and a Jev that cannot answer fails
+// those judges, which the SDK logs. Any other call goes on to next.
+function jevShadowJudges(
+  jevConfig: AiConfigRep,
+  judgeKeys: string[],
+  judgeInput: string,
+  next: ProviderHandler,
+): ProviderHandler {
+  let asked: ReturnType<typeof askJevJudge> | undefined;
+  return createHandler(["*", "messages"], async (config, input, toolHandlers, vars, history) => {
+    const judgeKey = runTrackDataOf(vars).configKey;
+    if (!judgeKey || !(judgeKey in JEV_STANDS_FOR)) return next(config, input, toolHandlers, vars, history);
+    asked ??= askJevJudge(jevConfig, judgeInput, String(vars?.response_to_evaluate ?? ""), undefined, jevQuestionsFor(judgeKeys));
+    const standIn = jevStandIn(await asked, judgeKey);
+    if (!standIn) throw new Error(`Jev was not asked the questions for ${judgeKey}`);
+    return { output: JSON.stringify({ score: standIn.score, reasoning: `Jev's stand-in for ${judgeKey}` }) };
+  });
 }
 
 // The shopper as a "data:" line, for the judges: the prompt is told their

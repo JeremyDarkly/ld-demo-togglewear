@@ -52,7 +52,8 @@ const stylistValue = {
 };
 
 await initClient({
-  variation: async (key, _ctx, fallback) => (key === JUDGE_KEY ? judgeValue : fallback),
+  variation: async (key, _ctx, fallback) =>
+    key === JUDGE_KEY ? judgeValue : key === "ai-judge-jev" ? (globalThis.jevValue ?? fallback) : fallback,
   variationDetail: async (key, _ctx, fallback) =>
     key === CONFIG_KEY ? { value: stylistValue, reason: { kind: "FALLTHROUGH" } } : { value: fallback },
   track: (...args) => globalThis.sent.push(args),
@@ -238,4 +239,104 @@ test("the store's flag store keeps the environment's id the data source gives it
   assert.equal(store.getInitMetaData(), undefined);
   await new Promise((done) => store.init({ features: {} }, done, { environmentId: "env-1" }));
   assert.deepEqual(store.getInitMetaData(), { environmentId: "env-1" });
+});
+
+// ai-judge-jev on jev-only, asking the two questions that stand for the
+// Accuracy judge.
+const jevOnly = {
+  _ldMeta: { enabled: true, variationKey: "jev-only", version: 1, mode: "judge" },
+  provider: { name: "TypeSafe" },
+  model: {
+    name: "jev-1.14.0",
+    custom: {
+      replace_llm_judges: true,
+      questions: {
+        accuracy: { type: "score", instructions: "Are the facts right?", criteria: ["wrong", "mostly right", "right"], pass_min: 0.7 },
+        hallucination: { type: "noul", instructions: "Is anything invented?", invert: true, pass_min: 0.5 },
+      },
+    },
+  },
+  messages: [{ role: "system", content: "You are grading a reply from a store's assistant." }],
+};
+
+test("on jev-only, Jev answers for the shadow's Accuracy judge, on the shadow's judge metric", async () => {
+  const jevCalls = [];
+  const [fetchWas, keyWas] = [globalThis.fetch, process.env.TYPESAFE_API_KEY];
+  globalThis.fetch = async (_url, init) => {
+    jevCalls.push(JSON.parse(init.body));
+    return Response.json({
+      model: "jev-1.14.0",
+      answers: {
+        accuracy: { score: 2, confidence: 0.9, probabilities: { "0": 0.05, "1": 0.05, "2": 0.9 } },
+        hallucination: { noul: 0.3 },
+      },
+      usage: { input_tokens: 1000 },
+    });
+  };
+  process.env.TYPESAFE_API_KEY = "test-key";
+  globalThis.jevValue = jevOnly;
+  try {
+    const { sent, judgeCalls } = await shadowed(async () => ({ output: "Size: M\nPairing: none\nNote: Warm and easy." }));
+    assert.equal(judgeCalls.length, 0, "the LLM judge does not run");
+    assert.equal(jevCalls.length, 1);
+    assert.ok(JSON.stringify(jevCalls[0]).includes("The stylist note for the Hoodie"), "Jev reads the judge input");
+    assert.ok(JSON.stringify(jevCalls[0]).includes("Warm and easy."), "and the shadow's answer");
+    const scores = sent.filter((s) => s.key === "$ld:ai-shadow:judge:accuracy");
+    // The lower of accuracy (1) and hallucination-free (0.7).
+    assert.deepEqual(scores.map((s) => s.value), [0.7]);
+    assert.ok(!sent.some((s) => s.key.startsWith("$ld:ai:judge:")), "nothing on the served judge metric");
+  } finally {
+    delete globalThis.jevValue;
+    globalThis.fetch = fetchWas;
+    if (keyWas === undefined) delete process.env.TYPESAFE_API_KEY;
+    else process.env.TYPESAFE_API_KEY = keyWas;
+  }
+});
+
+test("a shadow answer a content filter withheld is refused before it is parsed, as a served one is", async () => {
+  const { AIMessage } = await import("@langchain/core/messages");
+  const { shadowModelCall } = await import("../lib/llmTrace.ts");
+  const { ContentFiltered } = await import("../lib/aiServer.ts");
+  let parsed = false;
+  const filtered = new AIMessage({
+    content: "Size: M\nPairing: none\nNote: Warm.",
+    response_metadata: { stopReason: "guardrail_intervened" },
+  });
+  await assert.rejects(
+    shadowModelCall("Personal Stylist", "claude-sonnet-4-6", undefined, async () => ({ response: filtered }), () => {
+      parsed = true;
+      return "Size: M";
+    }),
+    (err) => err instanceof ContentFiltered && err.reason === "guardrail_intervened",
+  );
+  assert.equal(parsed, false);
+  const fine = new AIMessage({ content: "Size: M", response_metadata: { stopReason: "end_turn" } });
+  const done = await shadowModelCall("Personal Stylist", "claude-sonnet-4-6", undefined, async () => ({ response: fine }), () => "parsed");
+  assert.equal(done.output, "parsed");
+});
+
+test("the shadow traffic generator stops at its 30 minutes, though a note is still being written", async () => {
+  const { SCENARIOS } = await import("../lib/generator/scenarios.ts");
+  const [fetchWas, timeoutWas] = [globalThis.fetch, AbortSignal.timeout];
+  // The 30 minutes, run out at once; the note's request never answers.
+  AbortSignal.timeout = () => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), 20);
+    return controller.signal;
+  };
+  globalThis.fetch = (_url, init) =>
+    new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  try {
+    const stopped = new AbortController();
+    const result = await SCENARIOS.stylistShadowTraffic({ client: {}, signal: stopped.signal, port: 1, update: () => {} });
+    assert.match(result, /^Stopped after 30 minutes\./);
+    // Stopped by the user, it ends as an abort, as every generator does.
+    const user = new AbortController();
+    const running = SCENARIOS.stylistShadowTraffic({ client: {}, signal: user.signal, port: 1, update: () => {} });
+    user.abort(new Error("Stopped"));
+    await assert.rejects(running, /Stopped/);
+  } finally {
+    globalThis.fetch = fetchWas;
+    AbortSignal.timeout = timeoutWas;
+  }
 });

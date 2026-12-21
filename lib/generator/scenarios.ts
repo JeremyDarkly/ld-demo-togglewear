@@ -543,13 +543,14 @@ const SHADOW_TRAFFIC_GIVE_UP = 5;
 const SHADOW_TRAFFIC_PRODUCTS = ALL_PRODUCTS.filter((p) => !p.membersOnly);
 
 const stylistShadowTraffic: Scenario = async (run) => {
-  const { signal } = run;
+  // Stopped by the user, or at the deadline: a note being written or a wait
+  // in progress at 30 minutes is cut off too, rather than run past it.
+  const signal = AbortSignal.any([run.signal, AbortSignal.timeout(SHADOW_TRAFFIC_LIMIT_MS)]);
   const url = `http://127.0.0.1:${run.port ?? process.env.PORT ?? 3000}/api/personal-stylist`;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (process.env.DEMO_API_SECRET) headers[DEMO_KEY_HEADER] = process.env.DEMO_API_SECRET;
 
   run.update({ state: "running", detail: "Asking the Personal Stylist for notes." });
-  const deadline = Date.now() + SHADOW_TRAFFIC_LIMIT_MS;
   let sent = 0;
   let written = 0;
   let failed = 0;
@@ -558,66 +559,77 @@ const stylistShadowTraffic: Scenario = async (run) => {
   let failedInARow = 0;
   const tally = () => `${written} notes written, ${failed} failed.`;
 
-  while (Date.now() < deadline) {
-    const started = Date.now();
-    const product = pick(SHADOW_TRAFFIC_PRODUCTS);
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { ...headers, "x-ld-context": JSON.stringify(shopperContext()) },
-        body: JSON.stringify({ slug: product.slug }),
-        signal,
-      });
-    } catch (error) {
-      if (signal.aborted) throw error;
-      unreachable += 1;
-      if (unreachable >= SHADOW_TRAFFIC_GIVE_UP) {
-        return `Could not reach the store's Personal Stylist route at ${url}.`;
+  const notes = async (): Promise<string> => {
+    for (;;) {
+      const started = Date.now();
+      const product = pick(SHADOW_TRAFFIC_PRODUCTS);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { ...headers, "x-ld-context": JSON.stringify(shopperContext()) },
+          body: JSON.stringify({ slug: product.slug }),
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        unreachable += 1;
+        if (unreachable >= SHADOW_TRAFFIC_GIVE_UP) {
+          return `Could not reach the store's Personal Stylist route at ${url}.`;
+        }
+        await sleep(SHADOW_TRAFFIC_INTERVAL_MS, signal);
+        continue;
       }
-      await sleep(SHADOW_TRAFFIC_INTERVAL_MS, signal);
-      continue;
-    }
-    unreachable = 0;
-    sent += 1;
+      unreachable = 0;
+      sent += 1;
 
-    if (res.status === 401 || res.status === 503) {
-      return "The store refused the generator's calls. Check DEMO_API_SECRET on the server.";
-    }
-    if (res.status === 429) {
-      const wait = Number(res.headers.get("retry-after")) || 10;
-      run.update({ sent, detail: `${tally()} Waiting for the store's AI rate limit.` });
-      await sleep(wait * 1000, signal);
-      continue;
-    }
-
-    const body = (await res.json().catch(() => null)) as { note?: unknown } | null;
-    if (res.ok && body?.note) {
-      written += 1;
-      off = 0;
-    } else if (res.ok) {
-      // The route answers { note: null } when the config is off.
-      off += 1;
-      if (off >= SHADOW_TRAFFIC_GIVE_UP) {
-        return `The Personal Stylist is switched off, so there are no notes to shadow. ${tally()}`;
+      if (res.status === 401 || res.status === 503) {
+        return "The store refused the generator's calls. Check DEMO_API_SECRET on the server.";
       }
-    } else {
-      failed += 1;
-      failedInARow += 1;
-      // A failed served call starts no shadow run, so there is nothing for
-      // a shadow test to compare while the route keeps failing.
-      if (failedInARow >= SHADOW_TRAFFIC_GIVE_UP) {
-        run.update({ sent });
-        return `The Personal Stylist failed ${failedInARow} times in a row (HTTP ${res.status}), so no shadow test can run on it. The store's errors in LaunchDarkly Observability say why. ${tally()}`;
+      if (res.status === 429) {
+        const wait = Number(res.headers.get("retry-after")) || 10;
+        run.update({ sent, detail: `${tally()} Waiting for the store's AI rate limit.` });
+        await sleep(wait * 1000, signal);
+        continue;
       }
-    }
-    if (res.ok) failedInARow = 0;
 
-    run.update({ sent, detail: `${tally()} A shadow test on the Personal Stylist runs on these.` });
-    await sleep(Math.max(0, SHADOW_TRAFFIC_INTERVAL_MS - (Date.now() - started)), signal);
+      const body = (await res.json().catch(() => null)) as { note?: unknown } | null;
+      // A body cut off at the deadline is not a failed note.
+      signal.throwIfAborted();
+      if (res.ok && body?.note) {
+        written += 1;
+        off = 0;
+      } else if (res.ok) {
+        // The route answers { note: null } when the config is off.
+        off += 1;
+        if (off >= SHADOW_TRAFFIC_GIVE_UP) {
+          return `The Personal Stylist is switched off, so there are no notes to shadow. ${tally()}`;
+        }
+      } else {
+        failed += 1;
+        failedInARow += 1;
+        // A failed served call starts no shadow run, so there is nothing for
+        // a shadow test to compare while the route keeps failing.
+        if (failedInARow >= SHADOW_TRAFFIC_GIVE_UP) {
+          run.update({ sent });
+          return `The Personal Stylist failed ${failedInARow} times in a row (HTTP ${res.status}), so no shadow test can run on it. The store's errors in LaunchDarkly Observability say why. ${tally()}`;
+        }
+      }
+      if (res.ok) failedInARow = 0;
+
+      run.update({ sent, detail: `${tally()} A shadow test on the Personal Stylist runs on these.` });
+      await sleep(Math.max(0, SHADOW_TRAFFIC_INTERVAL_MS - (Date.now() - started)), signal);
+    }
+  };
+
+  try {
+    return await notes();
+  } catch (error) {
+    // The deadline, not the user, stopped it.
+    if (run.signal.aborted || !signal.aborted) throw error;
+    run.update({ sent });
+    return `Stopped after 30 minutes. ${tally()}`;
   }
-
-  return `Stopped after 30 minutes. ${tally()}`;
 };
 
 // --------------------------------------------------- 08 to 11 experiments

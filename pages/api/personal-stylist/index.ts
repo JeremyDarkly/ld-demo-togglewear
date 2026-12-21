@@ -250,13 +250,21 @@ async function handler(
     // same thing.
     const shadows = shadowHandlers(PERSONAL_STYLIST_KEY, async (config, _input, _tools, vars) => {
       const model = await langChainModel(config);
-      const { output, usage } = await shadowModelCall("Personal Stylist", config.model.name, vars, async () => {
-        const response = (await model.invoke(toLangChain(renderedMessages(config, vars)))) as AIMessage;
-        const written = textOf(response);
-        const shadowPicked = pickedFrom(written, product, catalog);
-        if (!shadowPicked) throw new UnusableAnswer("The shadow stylist returned no usable note", written);
-        return { response, usage: usageOf(response), output: answerForJudges(shadowPicked) };
-      });
+      const { output, usage } = await shadowModelCall(
+        "Personal Stylist",
+        config.model.name,
+        vars,
+        async () => {
+          const response = (await model.invoke(toLangChain(renderedMessages(config, vars)))) as AIMessage;
+          return { response, usage: usageOf(response) };
+        },
+        (response) => {
+          const written = textOf(response);
+          const shadowPicked = pickedFrom(written, product, catalog);
+          if (!shadowPicked) throw new UnusableAnswer("The shadow stylist returned no usable note", written);
+          return answerForJudges(shadowPicked);
+        },
+      );
       return { output, usage };
     });
 
