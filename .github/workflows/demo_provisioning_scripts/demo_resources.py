@@ -1647,6 +1647,11 @@ _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
 # The store reads its key from FIREWORKS_API_KEY.
 _GLM_FLASH = 'Fireworks-AI.accounts-fireworks-models-glm-5p3-flash-912fb770'
 _GLM_FLASH_ID = 'accounts/fireworks/models/glm-5p3-flash'
+# Claude Sonnet 5.6 from Anthropic itself rather than Bedrock: LaunchDarkly's
+# own Anthropic model config, as the playgrounds use. ci_eval.py calls it with
+# ANTHROPIC_API_KEY.
+_SONNET_56 = 'Anthropic.claude-sonnet-5-6'
+_SONNET_56_ID = 'claude-sonnet-5-6'
 # A model deployed in Azure AI Foundry, which no catalog has, so it is the
 # project's own model config (MODEL_CONFIGS), with the free-text provider
 # "Azure AI Foundry", made only when AZURE_FOUNDRY_DEPLOYMENT names the
@@ -2173,6 +2178,27 @@ AI_CONFIGS = [
                          'explains fit. Served to Gold and Platinum members.',
           'model': {'modelName': _SONNET_ID,
                     'parameters': {'maxTokens': 900, 'temperature': 0.6}},
+          'messages': [{'role': 'system', 'content': (
+              _SWAG_ASSISTANT_OPENING
+              + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
+                "the shopper is choosing, compare two or three options and say who each one "
+                "suits. When size matters, use the size chart from get-product-details to "
+                "recommend a size and explain the fit. When the shopper is a member, quote their "
+                "member price and mention any perk that applies. Write plain text with no "
+                "markdown, headings or bullet points, and separate paragraphs with a blank "
+                "line.\n\n"
+              + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Member Concierge's prompt on Claude Sonnet 5.6 from Anthropic, to
+         # compare with Sonnet 4.6 on Bedrock. No rule serves it. It has no
+         # parameters of its own, as it was made in LaunchDarkly, so the
+         # model's defaults apply.
+         {'ai_config_version_key': 'member-concierge-sonnet-56',
+          'ai_model_config_key': _SONNET_56,
+          'ai_config_version_name': 'Member Concierge Sonnet 56',
+          'description': 'Member Concierge\'s prompt on Claude Sonnet 5.6, from Anthropic. '
+                         'Serves no one until it is targeted.',
+          'model': {'modelName': _SONNET_56_ID,
+                    'parameters': {}},
           'messages': [{'role': 'system', 'content': (
               _SWAG_ASSISTANT_OPENING
               + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
