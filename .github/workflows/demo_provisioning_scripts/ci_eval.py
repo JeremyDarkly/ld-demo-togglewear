@@ -19,8 +19,7 @@ Foundry model config, the Swag Assistant's azure-foundry, runs on Azure with
 AZURE_FOUNDRY_ENDPOINT and AZURE_FOUNDRY_API_KEY, and is skipped without
 them or without AZURE_FOUNDRY_DEPLOYMENT, which demo_resources.py defines it
 by. One on an Anthropic model config, the Swag Assistant's
-member-concierge-sonnet-56, runs on Anthropic's API with ANTHROPIC_API_KEY,
-and is skipped without it. --dataset runs on
+member-concierge-sonnet-56, runs on the same model on Bedrock. --dataset runs on
 another dataset in the Library, by its key, in place of the one DATASETS
 gives the targets it belongs to, such as one made of promoted traces.
 The variation's model, parameters and prompt come from
@@ -646,15 +645,16 @@ def is_fireworks(spec):
 
 
 # A variation on one of LaunchDarkly's Anthropic model configs, such as the
-# Swag Assistant's member-concierge-sonnet-56, runs on Anthropic's own API
-# with ANTHROPIC_API_KEY. The judges stay on Bedrock: theirs are Bedrock
-# model configs. LangChain's Anthropic model takes the same parameter names.
+# Swag Assistant's member-concierge-sonnet-56, runs on the same Claude model
+# on Bedrock, through its US cross-region inference profile, with the AWS
+# credentials everything else uses, rather than on Anthropic's API.
 ANTHROPIC_PROVIDERS = {"anthropic"}
 
 
-def is_anthropic(spec):
-    """Whether demo_resources.py's variation is on an Anthropic model config."""
-    return bool(spec) and spec.get("ai_model_config_key", "").startswith("Anthropic.")
+def bedrock_id(anthropic_model):
+    """Bedrock's US profile for an Anthropic model name, such as
+    claude-sonnet-5-6 or Anthropic.claude-sonnet-5-6."""
+    return "us.anthropic." + anthropic_model.removeprefix("Anthropic.")
 
 
 # A variation on the project's Azure AI Foundry model config runs on the
@@ -696,10 +696,7 @@ def chat_model(invocation):
         return ChatOpenAI(model=model["name"], base_url=azure_foundry_base_url(os.environ["AZURE_FOUNDRY_ENDPOINT"]),
                           api_key=os.environ["AZURE_FOUNDRY_API_KEY"], use_responses_api=False, **parameters)
     if provider in ANTHROPIC_PROVIDERS:
-        from langchain_anthropic import ChatAnthropic
-        # A model config made in LaunchDarkly can carry its key, such as
-        # Anthropic.claude-sonnet-5-6, as the model's name.
-        return ChatAnthropic(model=model["name"].removeprefix("Anthropic."), **parameters)
+        return bedrock_model({**invocation, "model": {**model, "name": bedrock_id(model["name"])}})
     if provider not in FIREWORKS_PROVIDERS:
         return bedrock_model(invocation)
     from langchain_fireworks import ChatFireworks
@@ -1508,11 +1505,6 @@ async def main(args):
             elif is_fireworks(spec) and not os.getenv("FIREWORKS_API_KEY"):
                 result = Result(target["config"], variation, target["dataset"],
                                 skipped="FIREWORKS_API_KEY is empty, so Fireworks can't be called. Set it "
-                                        "to evaluate this variation.")
-                print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
-            elif is_anthropic(spec) and not os.getenv("ANTHROPIC_API_KEY"):
-                result = Result(target["config"], variation, target["dataset"],
-                                skipped="ANTHROPIC_API_KEY is empty, so Anthropic can't be called. Set it "
                                         "to evaluate this variation.")
                 print(f"skipping {target['config']}/{variation}: {result.skipped}", flush=True)
             elif is_azure_foundry(variation, spec) and not all(os.getenv(k) for k in AZURE_FOUNDRY_ENV):
