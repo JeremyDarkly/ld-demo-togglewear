@@ -2624,11 +2624,12 @@ AGENT_CONFIGS = [
              "the review team will pick it up from. In three or four short sentences, one "
              "point to a sentence: the decision, each signal that drove it and its points, "
              "what the account history adds, and the one thing the reviewer should check "
-             "first. Use only what the case summary and the specialists' reports say: give "
-             "each signal's reason as they give it, without guessing at the shopper's intent, "
-             "and make the check one the reviewer can do from the order and the account "
-             "history in front of them. Write for a colleague, not the shopper. Plain text, "
-             "no markdown."),
+             "first, which is the signal with the most points. Take every fact from the case "
+             "summary and the specialists' reports, in their words: give each signal's reason, "
+             "the customer's dates and their past orders as the reports state them, without "
+             "working anything out from them or guessing at the shopper's intent. Make the "
+             "check a single action, with no second step and no if-then. Write for a "
+             "colleague, not the shopper. Plain text, no markdown."),
 ]
 
 
