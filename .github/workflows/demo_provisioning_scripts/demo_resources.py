@@ -1648,8 +1648,8 @@ _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
 _GLM_FLASH = 'Fireworks-AI.accounts-fireworks-models-glm-5p3-flash-912fb770'
 _GLM_FLASH_ID = 'accounts/fireworks/models/glm-5p3-flash'
 # Claude Sonnet 5.6 from Anthropic itself rather than Bedrock: LaunchDarkly's
-# own Anthropic model config, as the playgrounds use. ci_eval.py runs it on
-# the same model on Bedrock.
+# own Anthropic model config, as the playgrounds use. ci_eval.py calls it with
+# ANTHROPIC_API_KEY.
 _SONNET_56 = 'Anthropic.claude-sonnet-5-6'
 _SONNET_56_ID = 'claude-sonnet-5-6'
 # A model deployed in Azure AI Foundry, which no catalog has, so it is the
