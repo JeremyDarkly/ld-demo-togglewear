@@ -10,7 +10,9 @@ import {
   getAiClient,
   judge,
   rememberReply,
+  runShadows,
   runTrackDataOf,
+  shadowHandlers,
   shopperLine,
   storeHandlers,
   textOf,
@@ -19,7 +21,7 @@ import { guard, LIMITS, text } from "@/lib/apiGuard";
 import { codeChecksOn, runCodeChecks, stylistReplyUsable } from "@/lib/codeChecks";
 import { langChainModel, renderedMessages, toLangChain, usageOf } from "@/lib/langchainModel";
 import { contextFromRequest, getServerClient } from "@/lib/ldServer";
-import { startAgentRun } from "@/lib/llmTrace";
+import { shadowModelCall, startAgentRun } from "@/lib/llmTrace";
 import {
   PERSONAL_STYLIST_KEY,
   stylistCatalogFor,
@@ -99,6 +101,18 @@ function pickedFrom(text: string, product: Product, catalog: { slug: string }[])
       : {}),
     ...(typeof pairing === "string" && catalog.some((p) => p.slug === pairing) ? { pairing } : {}),
   };
+}
+
+// What the judges and the trace read: the picks spelled out by name, so a
+// pairing can be checked against the catalog it came from. A shadow's note
+// is spelled out the same way, so its judges read what the served note's do.
+function answerForJudges(picked: Picked): string {
+  const pairingName = picked.pairing ? productBySlug(picked.pairing)?.name : undefined;
+  return [
+    `Size: ${picked.size ?? "one size"}`,
+    `Pairing: ${pairingName ?? "none"}`,
+    `Note: ${picked.text}`,
+  ].join("\n");
 }
 
 // The offline evals' check on the reply as the model wrote it, before
@@ -229,10 +243,27 @@ async function handler(
       return { output: raw, usage: usageOf(response) };
     }, inspected.meta);
 
+    // A shadow test's run of the same note on another variation: the same
+    // model call and parsing, writing nothing the shopper sees, and
+    // answering with the note spelled out the way the judges read the
+    // served one (answerForJudges), so both variations are scored on the
+    // same thing.
+    const shadows = shadowHandlers(PERSONAL_STYLIST_KEY, async (config, _input, _tools, vars) => {
+      const model = await langChainModel(config);
+      const { output, usage } = await shadowModelCall("Personal Stylist", config.model.name, vars, async () => {
+        const response = (await model.invoke(toLangChain(renderedMessages(config, vars)))) as AIMessage;
+        const written = textOf(response);
+        const shadowPicked = pickedFrom(written, product, catalog);
+        if (!shadowPicked) throw new UnusableAnswer("The shadow stylist returned no usable note", written);
+        return { response, usage: usageOf(response), output: answerForJudges(shadowPicked) };
+      });
+      return { output, usage };
+    });
+
     let ran: Awaited<ReturnType<ReturnType<typeof aiConfig>["invoke"]>> | undefined;
     let failure: unknown;
     try {
-      ran = await aiConfig({ key: PERSONAL_STYLIST_KEY, handler, skipJudges: true })
+      ran = await aiConfig({ key: PERSONAL_STYLIST_KEY, handler, skipJudges: true, skipShadows: true })
         .invoke(asked, context, variables);
     } catch (err) {
       failure = err;
@@ -255,14 +286,7 @@ async function handler(
       return;
     }
 
-    // What the judges and the trace read: the picks spelled out by name, so
-    // a pairing can be checked against the catalog it came from.
-    const pairingName = picked.pairing ? productBySlug(picked.pairing)?.name : undefined;
-    const answer = [
-      `Size: ${picked.size ?? "one size"}`,
-      `Pairing: ${pairingName ?? "none"}`,
-      `Note: ${picked.text}`,
-    ].join("\n");
+    const answer = answerForJudges(picked);
     agentRun.finish(answer, true);
     const note: StylistNote = {
       ...picked,
@@ -286,5 +310,6 @@ async function handler(
     judge(ran.judgeTasks, context, input, answer, (err) =>
       LDObserve.recordError(err as Error, secureSessionId, requestId, attributes),
     ).then(agentRun.scored, () => agentRun.scored());
+    void runShadows(ran.shadowTasks, shadows, input);
   });
 }

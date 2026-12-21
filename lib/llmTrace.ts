@@ -5,7 +5,8 @@ import {
   type Span,
   type TimeInput,
 } from "@opentelemetry/api";
-import type { TokenUsage } from "@launchdarkly/ai-node";
+import { randomUUID } from "crypto";
+import { setLdSpanAttributes, type TokenUsage } from "@launchdarkly/ai-node";
 import type { AIMessage } from "@langchain/core/messages";
 import { recordActivity } from "@/lib/activity";
 import { ContentFiltered, addUsage, textOf, type JudgeResult } from "@/lib/aiServer";
@@ -274,4 +275,65 @@ export function startAgentRun(
       close();
     },
   };
+}
+
+// A shadow test's run of a config, as a trace of its own: the same
+// invoke_agent span and chat span an agent run has, marked with the SDK's
+// LaunchDarkly attributes (setLdSpanAttributes), which for a shadow include
+// launchdarkly.is_shadow, the shadow request's id, the variation it
+// shadowed and the served run's id. The SDK's own handler packages open
+// this span themselves; the store's handlers are its own, so a shadow's
+// span is opened here, and nothing goes on the served note's trace or its
+// conversation, which has the shopper's transcript. Its own conversation id
+// keeps it out of the served one in Conversations. No activity feed line
+// either: the shopper never sees a shadow's answer.
+export async function shadowModelCall<T extends { response: AIMessage; usage?: TokenUsage; output: string }>(
+  agentName: string,
+  model: string,
+  variables: Record<string, unknown> | undefined,
+  call: () => Promise<T>,
+): Promise<T> {
+  const tracer = trace.getTracer("togglewear-ai");
+  const base = { "gen_ai.conversation.id": `shadow-${randomUUID()}` };
+  const run = tracer.startSpan(`invoke_agent ${agentName}`, {
+    attributes: {
+      ...base,
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": agentName,
+      "gen_ai.provider.name": PROVIDER,
+      "gen_ai.request.model": model,
+    },
+  });
+  setLdSpanAttributes(run, variables);
+  const span = tracer.startSpan(
+    `chat ${model}`,
+    {
+      attributes: {
+        ...base,
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": PROVIDER,
+        "gen_ai.request.model": model,
+      },
+    },
+    trace.setSpan(context.active(), run),
+  );
+  try {
+    const result = await call();
+    const usage = result.usage && {
+      "gen_ai.usage.input_tokens": result.usage.input,
+      "gen_ai.usage.output_tokens": result.usage.output,
+    };
+    span.setAttributes({ "gen_ai.output.messages": JSON.stringify([replyMessage(result.response)]), ...usage });
+    run.setAttributes({ "gen_ai.output.messages": JSON.stringify([text("assistant", result.output)]), ...usage });
+    return result;
+  } catch (err) {
+    for (const failed of [span, run]) {
+      failed.recordException(err as Error);
+      failed.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+    }
+    throw err;
+  } finally {
+    span.end();
+    run.end();
+  }
 }

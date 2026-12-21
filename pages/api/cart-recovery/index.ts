@@ -231,7 +231,10 @@ async function handler(
 
     let ran: Awaited<ReturnType<ReturnType<typeof aiConfig>["invoke"]>>;
     try {
-      ran = await aiConfig({ key: CART_RECOVERY_KEY, handler, skipJudges: true }).invoke(input, context);
+      // skipShadows until this route has a shadow handler of its own
+      // (shadowHandlers, lib/aiServer.ts): the SDK would run a shadow test's
+      // variation on this route's handler, which writes the shopper's reply.
+      ran = await aiConfig({ key: CART_RECOVERY_KEY, handler, skipJudges: true, skipShadows: true }).invoke(input, context);
     } catch (err) {
       agentRun.fail(err);
       if (err instanceof UnusableAnswer) {
