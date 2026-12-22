@@ -5,6 +5,8 @@ import { getAiClient } from "@/lib/aiServer";
 import { DEMO_KEY_HEADER } from "@/lib/apiGuard";
 import { rolloutRunning } from "@/lib/ldServer";
 import { PERSONAL_STYLIST_KEY } from "@/lib/personalStylist";
+import { GUARDRAIL_BLOCKED_KEY } from "@/lib/swagAssistantGateway";
+import { SWAG_ASSISTANT_KEY } from "@/lib/swagAssistant";
 import { ALL_PRODUCTS, BEST_SELLERS } from "@/lib/products";
 import type { GeneratorStatus } from "@/lib/generator/catalog";
 import {
@@ -515,6 +517,140 @@ function stylistUpgrade(failing: boolean): Scenario {
 const stylistUpgradeHealthy = stylistUpgrade(false);
 const stylistUpgradeFailing = stylistUpgrade(true);
 
+// ------------------------------- The Swag Assistant through AgentCore, AI Config
+//
+// Beats three and four of the AgentCore demo (README, "AgentCore guardrails"):
+// a guarded rollout of the Swag Assistant from Standard via AgentCore to a
+// variation that is worse, caught two different ways.
+//
+// - Concierge Pro: a bigger model and a salesy prompt. AgentCore's guardrails
+//   pass every reply, since nothing in them is unsafe, so
+//   agentcore-guardrail-blocked stays level. What moves is what a shop cares
+//   about: about six times the tokens, three seconds slower, and shoppers add
+//   far less to their carts after a reply. A rollout on add-to-cart rolls it
+//   back.
+// - Support Lookup: one more tool, lookup-any-order, which answers with other
+//   customers' names and emails. AgentCore withholds every one of those
+//   results, so no shopper ever sees one, but the share of its tool calls the
+//   gateway blocks climbs from a fraction of a percent to about a third, on
+//   that variation alone. A rollout on agentcore-guardrail-blocked rolls it
+//   back: AgentCore stopped each leak; LaunchDarkly removed the change
+//   causing them.
+//
+// As for the Personal Stylist, each reply is a real evaluation of the AI
+// Config for a made-up shopper, so the rollout decides which variation it
+// gets, and the events a real reply's run sends are sent with its track data,
+// with no model called. Both start level for two minutes, so there is
+// nothing to find at first.
+const SWAG_BASELINE = "standard-agentcore";
+const SWAG_STORIES = {
+  conciergePro: { variation: "concierge-pro", label: "Concierge Pro" },
+  supportLookup: { variation: "support-lookup", label: "Support Lookup" },
+} as const;
+const SWAG_SUSTAIN_END_S = 120;
+const SWAG_SLIDE_END_S = 300;
+const SWAG_TOOLS = ["search-products", "get-product-details", "get-member-perks", "get-order-status"];
+const SWAG_ADD_RATE = 0.3;
+const COHERENCE_METRIC_KEY = "$ld:ai:judge:coherence";
+const COHERENCE_JUDGE_KEY = "togglewear-coherence-judge";
+
+function swagAgentCore(story: keyof typeof SWAG_STORIES): Scenario {
+  const { variation: candidate, label } = SWAG_STORIES[story];
+  return async (run) => {
+    const { client, signal } = run;
+    if (!(await waitForRollout(run, "the Swag Assistant", SWAG_ASSISTANT_KEY))) {
+      return "No guarded rollout was started on the Swag Assistant within 15 minutes.";
+    }
+    const aiClient = await getAiClient();
+    if (!aiClient) return "The LaunchDarkly AI client could not start.";
+
+    run.update({
+      state: "running",
+      detail: `Shoppers chatting with Standard via AgentCore and ${label}. Level for two minutes, then ${label} slips.`,
+    });
+    const start = Date.now();
+    const deadline = start + RUN_LIMIT_MS;
+    let sent = 0;
+    let slipAnnounced = false;
+
+    while (rolloutRunning(SWAG_ASSISTANT_KEY)) {
+      if (Date.now() > deadline) return "Stopped after two hours with the rollout still going.";
+      const elapsed = (Date.now() - start) / 1000;
+      const progress = clamp((elapsed - SWAG_SUSTAIN_END_S) / (SWAG_SLIDE_END_S - SWAG_SUSTAIN_END_S), 0, 1);
+      if (progress > 0 && !slipAnnounced) {
+        slipAnnounced = true;
+        run.update({
+          detail:
+            story === "conciergePro"
+              ? "Concierge Pro passes every guardrail but shoppers stop adding to their carts. Waiting for LaunchDarkly to roll it back."
+              : "AgentCore is blocking Support Lookup's order lookups. Waiting for LaunchDarkly to roll it back.",
+        });
+      }
+
+      const ctx = shopperContext();
+      const { enabled, config, meta } = await inspectConfig(SWAG_ASSISTANT_KEY, ctx);
+      if (enabled && config) {
+        const trackData = makeRunTrackData({ configKey: SWAG_ASSISTANT_KEY, config, meta });
+        const send = (key: string, value: number, data: object = trackData) => client.track(key, ctx, data, value);
+        const onCandidate = trackData.variationKey === candidate;
+        const pro = story === "conciergePro" && onCandidate;
+        const lookup = story === "supportLookup" && onCandidate;
+
+        // Each tool call through the gateway, and whether AgentCore blocked
+        // it: a rare false positive on any variation, and once Support
+        // Lookup's lookups start, most of what lookup-any-order returns.
+        const calls = randint(1, 3);
+        for (let i = 0; i < calls; i++) {
+          const leaking = lookup && Math.random() < 0.45 * progress;
+          const toolKey = leaking ? "lookup-any-order" : SWAG_TOOLS[randint(0, SWAG_TOOLS.length - 1)];
+          send("$ld:ai:tool_call", 1, { ...trackData, toolKey });
+          const blocked = leaking ? Math.random() < 0.9 : Math.random() < 0.005;
+          send(GUARDRAIL_BLOCKED_KEY, blocked ? 1 : 0, {
+            ...trackData,
+            toolKey,
+            gateway: "standard",
+            ...(blocked && { guardrail: leaking ? "sensitive-information" : "prompt-attack", stage: "output" }),
+          });
+        }
+
+        send("$ld:ai:duration:total", clamp(Math.round(gauss(pro ? 2400 + 3000 * progress : 2400, 400)), 900, 9000));
+        if (Math.random() < 0.01) {
+          send("$ld:ai:generation:error", 1);
+        } else {
+          send("$ld:ai:generation:success", 1);
+          const scale = pro ? 1 + 5 * progress : 1;
+          const input = Math.round(randint(1800, 2300) * (pro ? 1 + 0.5 * progress : 1));
+          const output = Math.round(randint(50, 110) * scale);
+          send("$ld:ai:tokens:total", input + output);
+          send("$ld:ai:tokens:input", input);
+          send("$ld:ai:tokens:output", output);
+          // The judges hardly notice: Concierge Pro's answers are accurate
+          // and coherent, only a little less to the point.
+          send("$ld:ai:judge:accuracy", clamp(gauss(0.9, 0.05), 0, 1), { ...trackData, judgeConfigKey: "togglewear-accuracy-judge" });
+          send("$ld:ai:judge:relevance", clamp(gauss(pro ? 0.86 - 0.06 * progress : 0.86, 0.06), 0, 1), {
+            ...trackData,
+            judgeConfigKey: "togglewear-relevance-judge",
+          });
+          send(COHERENCE_METRIC_KEY, clamp(gauss(0.9, 0.05), 0, 1), { ...trackData, judgeConfigKey: COHERENCE_JUDGE_KEY });
+          if (Math.random() < clamp(SWAG_ADD_RATE - (pro ? 0.24 * progress : 0), 0.02, 1)) {
+            client.track(ADD_TO_CART_KEY, ctx);
+          }
+        }
+      }
+
+      sent += 1;
+      if (sent % 30 === 0) run.update({ sent });
+      await sleep(30, signal);
+    }
+
+    run.update({ sent });
+    flush(client);
+    const settled = await inspectConfig(SWAG_ASSISTANT_KEY, shopperContext());
+    const outcome = settled.enabled && settled.meta?.variationKey === candidate ? "reached 100%" : "was rolled back";
+    return `The rollout to ${label} ${outcome} after ${sent.toLocaleString()} replies.`;
+  };
+}
+
 // ------------------------------ Personal Stylist shadow traffic, AI Config
 
 // A shadow test runs only when the app really calls the config, and only on
@@ -972,6 +1108,8 @@ export const SCENARIOS = {
   orderPipeline,
   stylistUpgrade: stylistUpgradeHealthy,
   stylistRegression: stylistUpgradeFailing,
+  swagConciergePro: swagAgentCore("conciergePro"),
+  swagSupportLookup: swagAgentCore("supportLookup"),
   stylistShadowTraffic,
   announcementOffer,
   upsellPicks,

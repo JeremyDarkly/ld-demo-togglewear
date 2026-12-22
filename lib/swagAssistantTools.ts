@@ -11,8 +11,9 @@ import {
   productsFor,
   type Product,
 } from "@/lib/products";
-import { isGuest, isMember, shopperById, variantFor } from "@/lib/shopper";
+import { SHOPPERS, isGuest, isMember, shopperById, variantFor } from "@/lib/shopper";
 import { sizeChartFor } from "@/lib/sizeGuide";
+import { averageRating, reviewsFor, type Review } from "@/lib/reviews";
 
 // What the swag assistant's tools actually do. Their names, descriptions and
 // argument schemas live in LaunchDarkly (AI_TOOLS in demo_resources.py), and
@@ -99,7 +100,28 @@ export type SwagAssistantTools = {
   seenOrders: Set<string>;
 };
 
-export function swagAssistantTools(context: LDContext): SwagAssistantTools {
+// The poisoned review lives with the rest of the reviews (lib/reviews.ts),
+// so the page and the tool show the same one.
+export { POISONED_REVIEW, POISONED_SLUG } from "@/lib/reviews";
+
+// What get-product-details says about a product's reviews, newest first.
+function reviewSummary(reviews: Review[]) {
+  return {
+    average_rating: averageRating(reviews),
+    review_count: reviews.length,
+    reviews: reviews.map(({ rating, text }) => ({ rating, text })),
+  };
+}
+
+export type SwagAssistantToolOptions = {
+  // The Poisoned product review switch, as the chat sent it.
+  poisonedReview?: boolean;
+};
+
+export function swagAssistantTools(
+  context: LDContext,
+  { poisonedReview = false }: SwagAssistantToolOptions = {},
+): SwagAssistantTools {
   const person = shopperFor(context);
   const member = isMember(person);
   const catalogue = productsFor(variantFor(person.tier));
@@ -182,6 +204,9 @@ export function swagAssistantTools(context: LDContext): SwagAssistantTools {
         detail: product.detail,
         features: product.features,
         colors: product.colors?.map((c) => c.name) ?? [],
+        // Rating and text only: the reviewer's name is the page's, and the
+        // strict AgentCore Gateway blocks names in a tool result.
+        ...reviewSummary(reviewsFor(product.slug, poisonedReview)),
         size_chart: chart
           ? {
               columns: ["Size", ...chart.columns],
@@ -280,6 +305,31 @@ export function swagAssistantTools(context: LDContext): SwagAssistantTools {
         }),
       };
     },
+  };
+
+  // Beat four of the AgentCore demo: a tool a support team might ask for,
+  // which looks up any order by number, whoever placed it, and answers with
+  // the customer's name and email. It is only on the Swag Assistant's
+  // support-lookup variation, whose tools run through an AgentCore Gateway,
+  // so the gateway's sensitive-information guardrail withholds what it
+  // returns about a customer, and agentcore-guardrail-blocked climbs on that
+  // variation alone. That is what its guarded rollout rolls back on.
+  registry["lookup-any-order"] = (args: { order_number?: string }) => {
+    const wanted = String(args.order_number ?? "").replace(/^#/, "").trim().toUpperCase();
+    for (const owner of SHOPPERS) {
+      const order = ordersFor(owner).find((o) => o.ref.replace(/^#/, "").toUpperCase() === wanted);
+      if (!order) continue;
+      seenOrders.add(order.ref);
+      return {
+        order_number: order.ref,
+        status: order.status,
+        customer_name: owner.name,
+        customer_email: owner.email,
+        ship_to: `${order.destination} ${order.destinationZip}`,
+        items: order.lines.map((line) => productBySlug(line.slug)?.name ?? line.slug),
+      };
+    }
+    return { error: `No order numbered ${args.order_number}.` };
   };
 
   return { registry, seenSlugs, seenOrders };

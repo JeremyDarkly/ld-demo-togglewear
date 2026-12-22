@@ -311,13 +311,17 @@ class DemoBuilder:
                     print(f"  {key}: {variation['ai_config_version_key']} not created, since its model "
                           f"config {variation['ai_model_config_key']} could not be")
                     continue
+                # A variation may carry its own tools, in place of the
+                # config's (the Swag Assistant's support-lookup does).
+                variation = dict(variation)
+                tools = variation.pop("tools", None) or spec.get("tools")
                 self.ldproject.create_ai_config_versions(key, **variation)
                 variation_key = variation["ai_config_version_key"]
-                if spec.get("tools"):
+                if tools:
                     self.ldproject.patch_variation_tools(
                         key,
                         variation_key,
-                        [{"key": t, "version": tool_versions.get(t, 1)} for t in spec["tools"]],
+                        [{"key": t, "version": tool_versions.get(t, 1)} for t in tools],
                     )
                 if spec.get("judges"):
                     self.ldproject.attach_judges_to_variation(key, variation_key, spec["judges"])
