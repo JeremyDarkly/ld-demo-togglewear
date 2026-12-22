@@ -7,6 +7,7 @@ import { rolloutRunning } from "@/lib/ldServer";
 import { PERSONAL_STYLIST_KEY } from "@/lib/personalStylist";
 import { GUARDRAIL_BLOCKED_KEY } from "@/lib/swagAssistantGateway";
 import { SWAG_ASSISTANT_KEY } from "@/lib/swagAssistant";
+import { itemPricePaid } from "@/lib/cart";
 import { ALL_PRODUCTS, BEST_SELLERS } from "@/lib/products";
 import type { GeneratorStatus } from "@/lib/generator/catalog";
 import {
@@ -651,6 +652,152 @@ function swagAgentCore(story: keyof typeof SWAG_STORIES): Scenario {
   };
 }
 
+// ------------------------------- The Swag Assistant's prompt v2, AI Config
+//
+// A guarded rollout of a prompt change, where every other one in the demo is
+// a model swap: the Swag Assistant from Standard to Standard (prompt v2), the
+// same Nova 2 Lite with a prompt that leads with one pick, its price and why
+// it fits, instead of up to two for the shopper to choose between
+// (demo_resources.py, _SWAG_STANDARD_V2_MESSAGES). It runs on the default
+// rule, so members, on Member Concierge, are not in it and send nothing here.
+//
+// The same model means the same speed, tokens and error rate on both sides,
+// so what can move is what the prompt changed: the judges' read of the
+// replies, and whether shoppers add what the chat recommended,
+// swag-assistant-suggestion-added, sent as components/ui/ChatPanel.tsx sends
+// it, with what the cart charges as its value.
+//
+// Healthy: v2's replies are a little more to the point with the Relevance
+// judge, as accurate and coherent, and shoppers add its one pick more often
+// than either of Standard's two. Failing: level for four minutes, then over
+// the next four v2 asks a question back where it should recommend, as if
+// "too vague to pick for" had come to mean almost anything. The replies stay
+// accurate and coherent and no error or latency moves; Relevance falls, and
+// shoppers stop adding recommendations they were never given.
+const SWAG_PROMPT_CONTROL = "standard";
+const SWAG_PROMPT_V2 = "standard-v2";
+const SWAG_PROMPT_SUSTAIN_END_S = 240;
+const SWAG_PROMPT_SLIDE_END_S = 480;
+// How often a shopper adds what Standard recommended, from the chat or its
+// product page.
+const SWAG_SUGGESTION_RATE = 0.2;
+const SWAG_SUGGESTION_KEY = "swag-assistant-suggestion-added";
+// What the chat recommends, as a shopper on the default rule sees it: no
+// members-only products, and their price before any member discount.
+const SWAG_RECOMMENDABLE = ALL_PRODUCTS.filter((p) => !p.membersOnly);
+
+function swagPromptV2(failing: boolean): Scenario {
+  return async (run) => {
+    const { client, signal } = run;
+    if (!(await waitForRollout(run, "the Swag Assistant", SWAG_ASSISTANT_KEY))) {
+      return "No guarded rollout was started on the Swag Assistant within 15 minutes.";
+    }
+    const aiClient = await getAiClient();
+    if (!aiClient) return "The LaunchDarkly AI client could not start.";
+
+    run.update({
+      state: "running",
+      detail: failing
+        ? "Shoppers chatting with Standard and prompt v2. Level for four minutes, then v2 starts asking instead of recommending."
+        : "Shoppers chatting with Standard and prompt v2 while the rollout advances.",
+    });
+    const start = Date.now();
+    const deadline = start + RUN_LIMIT_MS;
+    let sent = 0;
+    let slipAnnounced = false;
+
+    while (rolloutRunning(SWAG_ASSISTANT_KEY)) {
+      if (Date.now() > deadline) return "Stopped after two hours with the rollout still going.";
+      const elapsed = (Date.now() - start) / 1000;
+      if (failing && elapsed >= SWAG_PROMPT_SUSTAIN_END_S && !slipAnnounced) {
+        slipAnnounced = true;
+        run.update({
+          detail: "Prompt v2 is answering with questions and shoppers have stopped adding its picks. Waiting for LaunchDarkly to roll it back.",
+        });
+      }
+
+      const ctx = shopperContext();
+      const { enabled, config, meta } = await inspectConfig(SWAG_ASSISTANT_KEY, ctx);
+      const variationKey = meta?.variationKey;
+      if (enabled && config && (variationKey === SWAG_PROMPT_CONTROL || variationKey === SWAG_PROMPT_V2)) {
+        const trackData = makeRunTrackData({ configKey: SWAG_ASSISTANT_KEY, config, meta });
+        const send = (key: string, value: number, data: object = trackData) => client.track(key, ctx, data, value);
+        const onV2 = variationKey === SWAG_PROMPT_V2;
+
+        // How far v2 sits from Standard: a little ahead when healthy, level
+        // and then falling behind when failing.
+        let lift = onV2 ? 0.04 : 0;
+        if (failing) {
+          const progress = clamp(
+            (elapsed - SWAG_PROMPT_SUSTAIN_END_S) / (SWAG_PROMPT_SLIDE_END_S - SWAG_PROMPT_SUSTAIN_END_S),
+            0,
+            1,
+          );
+          lift = onV2 ? -0.3 * progress : 0;
+        }
+
+        const calls = randint(1, 3);
+        for (let i = 0; i < calls; i++) {
+          send("$ld:ai:tool_call", 1, { ...trackData, toolKey: pick(SWAG_TOOLS) });
+        }
+        send("$ld:ai:duration:total", clamp(Math.round(gauss(2400, 400)), 900, 5000));
+        if (Math.random() < 0.01) {
+          send("$ld:ai:generation:error", 1);
+        } else {
+          send("$ld:ai:generation:success", 1);
+          // One prompt is a few sentences longer than the other, which is
+          // nothing beside the catalog and tool results in every request.
+          const input = randint(1800, 2300) + (onV2 ? 40 : 0);
+          const output = randint(50, 110);
+          send("$ld:ai:tokens:total", input + output);
+          send("$ld:ai:tokens:input", input);
+          send("$ld:ai:tokens:output", output);
+          // A question back is still accurate and reads well; it just does
+          // not answer what was asked, which is the Relevance judge's call.
+          send(ACCURACY_METRIC_KEY, clamp(gauss(0.9, 0.05), 0, 1), {
+            ...trackData,
+            judgeConfigKey: ACCURACY_JUDGE_KEY,
+          });
+          send(RELEVANCE_METRIC_KEY, clamp(gauss(0.86 + lift, 0.06), 0, 1), {
+            ...trackData,
+            judgeConfigKey: RELEVANCE_JUDGE_KEY,
+          });
+          send(COHERENCE_METRIC_KEY, clamp(gauss(0.9, 0.05), 0, 1), {
+            ...trackData,
+            judgeConfigKey: COHERENCE_JUDGE_KEY,
+          });
+          if (Math.random() < 0.08) {
+            const down = Math.random() < 0.15 - lift;
+            send(down ? "$ld:ai:feedback:user:negative" : "$ld:ai:feedback:user:positive", 1);
+          }
+          // Shoppers take a healthy v2's single pick more often, and hardly
+          // ever add from a failing one's questions.
+          if (Math.random() < clamp(SWAG_SUGGESTION_RATE + 1.5 * lift, 0.02, 1)) {
+            const product = pick(SWAG_RECOMMENDABLE);
+            const size = product.defaultSize;
+            const path = Math.random() < 0.7 ? "chat" : "product-page";
+            const data = { slug: product.slug, size, source: "swag-assistant" };
+            client.track(ADD_TO_CART_KEY, ctx, data);
+            client.track(SWAG_SUGGESTION_KEY, ctx, { ...data, path }, itemPricePaid(product, size, "default"));
+          }
+        }
+      }
+
+      sent += 1;
+      if (sent % 30 === 0) run.update({ sent });
+      await sleep(30, signal);
+    }
+
+    run.update({ sent });
+    flush(client);
+    // A shopper who is not a member, whom the default rule serves: a member
+    // gets Member Concierge however the rollout went.
+    const settled = await inspectConfig(SWAG_ASSISTANT_KEY, { ...shopperContext(), tier: "none" });
+    const outcome = settled.enabled && settled.meta?.variationKey === SWAG_PROMPT_V2 ? "reached 100%" : "was rolled back";
+    return `The rollout to prompt v2 ${outcome} after ${sent.toLocaleString()} chats.`;
+  };
+}
+
 // ------------------------------ Personal Stylist shadow traffic, AI Config
 
 // A shadow test runs only when the app really calls the config, and only on
@@ -1110,6 +1257,8 @@ export const SCENARIOS = {
   stylistRegression: stylistUpgradeFailing,
   swagConciergePro: swagAgentCore("conciergePro"),
   swagSupportLookup: swagAgentCore("supportLookup"),
+  swagPromptV2: swagPromptV2(false),
+  swagPromptV2Regression: swagPromptV2(true),
   stylistShadowTraffic,
   announcementOffer,
   upsellPicks,
