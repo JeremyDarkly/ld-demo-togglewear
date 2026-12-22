@@ -2,6 +2,7 @@ import {
   BEST_SELLERS,
   WELCOME_CODE,
   WELCOME_DISCOUNT,
+  memberPriceUsd,
   type Product,
 } from "@/lib/products";
 import { type AnnouncementPersona } from "@/components/layout/AnnouncementBar";
@@ -10,6 +11,23 @@ import { type PastOrder } from "@/lib/account";
 // The AI Config's key. The server asks it for the prompt and model; the
 // browser reads the same flag to show which variation is serving right now.
 export const SWAG_ASSISTANT_KEY = "swag-assistant";
+
+// What a shopper pays for a product the assistant recommended: the member
+// price where the chat shows member pricing, the list price otherwise. It is
+// the metric value of swag-assistant-suggestion-added (lib/events.ts), so a
+// revenue metric on that event sums what the recommendations sold.
+export function pricePaid(product: Product, memberPricing: boolean): number {
+  return memberPricing ? memberPriceUsd(product.priceUsd) : product.priceUsd;
+}
+
+// Whether a product was among those the assistant showed in this
+// conversation, so an add from its product page can count as taking the
+// assistant's advice. Reset clears the conversation, and with it the credit.
+export function recommendedIn(messages: ChatMessage[], slug: string): boolean {
+  return messages.some(
+    (m) => m.role === "assistant" && (m.products ?? []).some((p) => p.slug === slug),
+  );
+}
 
 // Which variation of the Swag Assistant AI Config wrote a reply, shown under
 // it so a demo can point at the variation without opening LaunchDarkly.

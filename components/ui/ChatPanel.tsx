@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useCart } from "@/components/cart/CartProvider";
 import ThumbButton from "@/components/ui/ThumbButton";
 import { type PastOrder } from "@/lib/account";
 import { resolveLines } from "@/lib/cart";
+import { EVENTS, useTrack } from "@/lib/events";
 import { formatPrice, memberPriceUsd, type Product } from "@/lib/products";
 import {
   SUGGESTED_PROMPTS,
+  pricePaid,
   type ChatMessage,
   type FeedbackKind,
   type GuardrailBlockNote,
@@ -15,6 +18,10 @@ import {
 
 // A compact version of the product card for use inside a chat bubble. The
 // full ProductCard is built for a 305px grid column and is too tall here.
+// Add puts it in the cart in its default size, as the Personal Stylist's
+// pairing does, and is what the Swag Assistant's business metric counts.
+// The button sits beside the link rather than in it, so a click on Add does
+// not also leave the page.
 function ChatProduct({
   product,
   memberPricing,
@@ -22,42 +29,68 @@ function ChatProduct({
   product: Product;
   memberPricing: boolean;
 }) {
-  return (
-    <Link
-      href={`/products/${product.slug}`}
-      className="flex items-center gap-3 rounded-[12px] border border-grays-02 bg-grays-white p-2 transition-colors hover:border-grays-04"
-    >
-      {/* 40x56 rather than square, so the portrait photos are not cropped. */}
-      <div className="relative h-14 w-10 shrink-0 overflow-hidden rounded-[2px] bg-grays-02">
-        <Image
-          src={product.image}
-          alt={product.name}
-          fill
-          sizes="40px"
-          className="object-cover"
-        />
-      </div>
+  const { add } = useCart();
+  const track = useTrack();
+  const [added, setAdded] = useState(false);
 
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-sohne text-small font-medium text-grays-ld-black">
-          {product.name}
-        </p>
-        {memberPricing ? (
-          <p className="font-sohne text-xsmall">
-            <span className="text-grays-04 line-through">
+  return (
+    <div className="flex items-center gap-2 rounded-[12px] border border-grays-02 bg-grays-white p-2 transition-colors hover:border-grays-04">
+      <Link
+        href={`/products/${product.slug}`}
+        className="flex min-w-0 flex-1 items-center gap-3"
+      >
+        {/* 40x56 rather than square, so the portrait photos are not cropped. */}
+        <div className="relative h-14 w-10 shrink-0 overflow-hidden rounded-[2px] bg-grays-02">
+          <Image
+            src={product.image}
+            alt={product.name}
+            fill
+            sizes="40px"
+            className="object-cover"
+          />
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-sohne text-small font-medium text-grays-ld-black">
+            {product.name}
+          </p>
+          {memberPricing ? (
+            <p className="font-sohne text-xsmall">
+              <span className="text-grays-04 line-through">
+                {formatPrice(product.priceUsd)}
+              </span>{" "}
+              <span className="font-bold text-grays-ld-black">
+                {formatPrice(memberPriceUsd(product.priceUsd))}
+              </span>
+            </p>
+          ) : (
+            <p className="font-sohne text-xsmall text-grays-04">
               {formatPrice(product.priceUsd)}
-            </span>{" "}
-            <span className="font-bold text-grays-ld-black">
-              {formatPrice(memberPriceUsd(product.priceUsd))}
-            </span>
-          </p>
-        ) : (
-          <p className="font-sohne text-xsmall text-grays-04">
-            {formatPrice(product.priceUsd)}
-          </p>
-        )}
-      </div>
-    </Link>
+            </p>
+          )}
+        </div>
+      </Link>
+      <button
+        type="button"
+        disabled={added}
+        aria-label={added ? `${product.name} added` : `Add ${product.name} to cart`}
+        onClick={() => {
+          const size = product.defaultSize;
+          add(product.slug, size);
+          const data = { slug: product.slug, size, source: "swag-assistant" };
+          track(EVENTS.addToCart, data);
+          track(
+            EVENTS.swagAssistantSuggestionAdded,
+            { ...data, path: "chat" },
+            pricePaid(product, memberPricing),
+          );
+          setAdded(true);
+        }}
+        className="shrink-0 rounded-[2px] bg-grays-ld-black px-3 py-1.5 font-sohne text-xsmall font-medium text-grays-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grays-ld-black focus-visible:ring-offset-2 disabled:bg-grays-02 disabled:text-grays-04"
+      >
+        {added ? "Added" : "Add"}
+      </button>
+    </div>
   );
 }
 

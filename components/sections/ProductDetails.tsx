@@ -7,6 +7,7 @@ import SizeGuideDialog, { SizeGuideBoundary } from "@/components/ui/SizeGuideDia
 import StylistNote from "@/components/sections/StylistNote";
 import ProductReviews from "@/components/sections/ProductReviews";
 import { useSavedItems } from "@/components/account/SavedItemsProvider";
+import { useSwagAssistant } from "@/components/ui/SwagAssistantProvider";
 import {
   formatPrice,
   memberPriceUsd,
@@ -17,6 +18,7 @@ import { sizeChartFor, type SizeChart } from "@/lib/sizeGuide";
 import { CATALOG_FLAG, useStockBadge } from "@/lib/catalog";
 import { EVENTS, useTrack } from "@/lib/events";
 import { recordFlagError } from "@/lib/flagErrors";
+import { pricePaid, recommendedIn } from "@/lib/swagAssistant";
 
 class UnknownSkuError extends Error {
   name = "UnknownSkuError";
@@ -81,6 +83,7 @@ export default function ProductDetails({
   const { add } = useCart();
   const client = useLDClient();
   const track = useTrack();
+  const { messages } = useSwagAssistant();
   const { has, toggle: toggleSaved } = useSavedItems();
   const saved = has(product.slug);
 
@@ -104,6 +107,16 @@ export default function ProductDetails({
       track(EVENTS.addToCart, { slug: product.slug, size, sku });
       if (size === stylistSize) {
         track(EVENTS.stylistSuggestionAdded, { slug: product.slug, size, kind: "size" });
+      }
+      // A shopper who clicked through from a Swag Assistant recommendation
+      // and added it here took the assistant's advice as surely as one who
+      // pressed Add in the chat, so it counts the same.
+      if (recommendedIn(messages, product.slug)) {
+        track(
+          EVENTS.swagAssistantSuggestionAdded,
+          { slug: product.slug, size, source: "swag-assistant", path: "product-page" },
+          pricePaid(product, isMember),
+        );
       }
       setAddFailed(false);
     } catch (err) {
