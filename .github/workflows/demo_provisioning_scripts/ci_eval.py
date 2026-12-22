@@ -57,6 +57,7 @@ for the stand-in tools and Jev, which also needs TYPESAFE_API_KEY.
 
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import json
 import os
@@ -171,9 +172,18 @@ class Result:
 # ---- Scorers ----
 #
 # Each records its misses on the Result being run, since LaunchDarkly's run
-# summary only counts rows.
+# summary only counts rows. Which Result that is is a context variable, not a
+# global, so runs going at once (--parallel) each record on their own:
+# run_target sets it in its own task, and the SDK calls the scorers in tasks
+# and threads it starts from there (asyncio.gather, asyncio.to_thread), which
+# carry it with them.
 
-current = None
+_current = contextvars.ContextVar("current_result", default=None)
+
+
+def current_result():
+    """The Result of the run this scorer is scoring a row for, or None outside one."""
+    return _current.get()
 
 
 def row_label(metadata, row_input):
@@ -205,8 +215,8 @@ def record_verdict(result, name, kind, metadata, row_input, passed):
 def ungraded(name, row):
     """A row a code scorer can't grade, such as one saved from a trace: it
     scores 1, so LaunchDarkly fails nothing on it, and the judges decide it."""
-    if current is not None:
-        current.ungraded.setdefault(name, []).append(row_label(row.metadata, row.input))
+    if current_result() is not None:
+        current_result().ungraded.setdefault(name, []).append(row_label(row.metadata, row.input))
     return 1.0
 
 
@@ -267,10 +277,10 @@ def score_decision(row, output):
     if expected is None or points is None:
         return ungraded("decision-matches-points", row)
     result = decision_matches_points(output, expected, points)
-    record_verdict(current, "decision-matches-points", "scorer", metadata, row.input, result.passed)
-    if current is not None and result.reasons:
+    record_verdict(current_result(), "decision-matches-points", "scorer", metadata, row.input, result.passed)
+    if current_result() is not None and result.reasons:
         answer = answer_of(output) or {}
-        current.misses.append(Miss(row_label(metadata, row.input), f"{expected}, {points} points",
+        current_result().misses.append(Miss(row_label(metadata, row.input), f"{expected}, {points} points",
                                    f"{answer.get('decision')}, {answer.get('score')} points" if answer
                                    else f"no decision: {str(output)[:120]}"))
     return result.score
@@ -285,9 +295,9 @@ def score_stylist_reply(row, output):
     sizes = json.loads(variables.get("product_facts") or "{}").get("sizes") or []
     catalog = [p["slug"] for p in json.loads(variables.get("catalog") or "[]")]
     result = stylist_reply_usable(output, sizes, catalog)
-    record_verdict(current, "stylist-reply-usable", "scorer", row.metadata, row.input, result.passed)
-    if result.reasons and current is not None:
-        current.misses.append(Miss(row_label(row.metadata, row.input), "a reply the page can use",
+    record_verdict(current_result(), "stylist-reply-usable", "scorer", row.metadata, row.input, result.passed)
+    if result.reasons and current_result() is not None:
+        current_result().misses.append(Miss(row_label(row.metadata, row.input), "a reply the page can use",
                                    "; ".join(result.reasons), answer=str(output)))
     return result.score
 
@@ -300,9 +310,9 @@ def score_case_note(row, output):
         return ungraded("case-note-covers-the-case", row)
     result = case_note_covers_the_case(output, metadata.get("expected_decision"),
                                        SIGNAL_POINTS.findall(row.input or ""))
-    record_verdict(current, "case-note-covers-the-case", "scorer", metadata, row.input, result.passed)
-    if result.reasons and current is not None:
-        current.misses.append(Miss(row_label(metadata, row.input), "the note the prompt asks for",
+    record_verdict(current_result(), "case-note-covers-the-case", "scorer", metadata, row.input, result.passed)
+    if result.reasons and current_result() is not None:
+        current_result().misses.append(Miss(row_label(metadata, row.input), "the note the prompt asks for",
                                    "; ".join(result.reasons),
                                    answer=output if isinstance(output, str) else json.dumps(output)))
     return result.score
@@ -312,7 +322,7 @@ def score_summary_names_decision(row, output):
     """demo_summary_names_decision (code_checks.py) on a dataset row. It's
     comparison only, so its failures aren't listed as misses."""
     result = demo_summary_names_decision(output)
-    record_verdict(current, "demo-summary-names-decision", "scorer", row.metadata, row.input, result.passed)
+    record_verdict(current_result(), "demo-summary-names-decision", "scorer", row.metadata, row.input, result.passed)
     return result.score
 
 
@@ -382,14 +392,14 @@ def statement_scorers(optimization_key, pass_rate=DEFAULT_PASS_RATE):
             score = numeric_score(verdict.get("score"))
             if score is None:
                 raise ValueError(f"{name} gave no score: {verdict}")
-            record_verdict(current, name, "statement", row.metadata, row.input, score >= spec["threshold"])
-            if score < spec["threshold"] and current is not None:
-                current.misses.append(Miss(
+            record_verdict(current_result(), name, "statement", row.metadata, row.input, score >= spec["threshold"])
+            if score < spec["threshold"] and current_result() is not None:
+                current_result().misses.append(Miss(
                     row_label(row.metadata, row.input), f"{name} ≥ {spec['threshold']}",
                     f"{score:.2f}: {' '.join(str(verdict.get('reasoning')).split())[:200]}",
                     answer=str(output), reasoning=str(verdict.get("reasoning"))))
-            if current is not None:
-                current.judge_scores.setdefault(name, []).append(score)
+            if current_result() is not None:
+                current_result().judge_scores.setdefault(name, []).append(score)
             return score
 
         return Scorer(name=name, fn=fn, threshold=spec["threshold"], pass_rate_threshold=pass_rate)
@@ -1016,7 +1026,6 @@ async def judge_thresholds(evals, judges, result):
 
 
 async def run_target(evals, target, variation_key, args):
-    global current
     spec = spec_for(target["config"])
     variation = next(v for v in spec["variations"] if v["ai_config_version_key"] == variation_key)
     key = args.dataset or (None if args.inline else library_key(target["dataset"]))
@@ -1034,7 +1043,10 @@ async def run_target(evals, target, variation_key, args):
     result = Result(target["config"], variation_key, label, rows=len(rows),
                     dataset_key=key or "", dataset_sha=rows_sha(rows))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{stamp}"
+    # The dataset is in the key too: with --parallel, one variation can start
+    # on two of its config's datasets in the same second.
+    dataset_part = key or target["dataset"].removesuffix(".jsonl").replace("_", "-")
+    result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{dataset_part}-{stamp}"
     tools = swag_tools.eval_tools() if target.get("tools") == "swag-assistant" else []
     result.tools = [t.key for t in tools]
     judges = judges_for(target, spec)
@@ -1042,7 +1054,7 @@ async def run_target(evals, target, variation_key, args):
     print(f"running {target['config']}/{variation_key} on {len(rows)} rows of "
           + (f"the Library's {key}" if key else f"datasets/{target['dataset']}, inline")
           + (f" with tools {', '.join(result.tools)}" if tools else ""), flush=True)
-    current = result
+    token = _current.set(result)
     try:
         thresholds = await judge_thresholds(evals, judges, result)
         run = await evals.run(
@@ -1086,7 +1098,7 @@ async def run_target(evals, target, variation_key, args):
         result.error = f"{type(error).__name__}: {error}"
         return result
     finally:
-        current = None
+        _current.reset(token)
     if key is not None:
         # run() read the dataset again itself, by key, with no version to
         # pin, so a row added or edited in LaunchDarkly since run_target read
@@ -1487,9 +1499,13 @@ async def main(args):
     baseline = load_baseline(args.baseline)
     evals = init_evaluations(project_key=os.environ["LD_PROJECT_KEY"], api_key=os.environ["LD_API_KEY"],
                              sdk_key=os.environ["LD_SDK_KEY"])
-    results = []
-    try:
-        for target, variation in pairs:
+    # Up to --parallel pairs at once, each its own run in LaunchDarkly, and
+    # --concurrency rows at once within each. The results keep the pairs'
+    # order, so the summary reads the same however they finished.
+    limit = asyncio.Semaphore(max(1, args.parallel))
+
+    async def evaluate(target, variation):
+        async with limit:
             spec = next((v for v in spec_for(target["config"])["variations"]
                          if v["ai_config_version_key"] == variation), None)
             if is_jev(spec) and not os.getenv("TYPESAFE_API_KEY"):
@@ -1512,7 +1528,10 @@ async def main(args):
             else:
                 result = await run_target(evals, target, variation, args)
             result.served_by = served[target["config"]].get(variation, [])
-            results.append(result)
+            return result
+
+    try:
+        results = list(await asyncio.gather(*(evaluate(t, v) for t, v in pairs)))
     finally:
         await shutdown()
     text = markdown(results, baseline) + note + warning + seed_note(args, pairs)
@@ -1550,7 +1569,9 @@ if __name__ == "__main__":
     parser.add_argument("--replace", nargs=2, action="append", metavar=("OLD", "NEW"),
                         help="replace OLD with NEW in the prompt; repeat for more")
     parser.add_argument("--label", default="local", help="goes in each run's key, such as pr-12")
-    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--concurrency", type=int, default=4, help="rows at once within each run")
+    parser.add_argument("--parallel", type=int, default=4,
+                        help="runs at once, each a config's variation on one dataset; 1 runs them in turn")
     parser.add_argument("--summary-file", default=os.getenv("GITHUB_STEP_SUMMARY"))
     parser.add_argument("--json-out")
     parser.add_argument("--changed", metavar="BASE",
