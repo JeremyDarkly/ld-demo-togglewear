@@ -57,6 +57,7 @@ for the stand-in tools and Jev, which also needs TYPESAFE_API_KEY.
 
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import json
 import os
@@ -171,9 +172,18 @@ class Result:
 # ---- Scorers ----
 #
 # Each records its misses on the Result being run, since LaunchDarkly's run
-# summary only counts rows.
+# summary only counts rows. Which Result that is is a context variable, not a
+# global, so runs going at once (--parallel) each record on their own:
+# run_target sets it in its own task, and the SDK calls the scorers in tasks
+# and threads it starts from there (asyncio.gather, asyncio.to_thread), which
+# carry it with them.
 
-current = None
+_current = contextvars.ContextVar("current_result", default=None)
+
+
+def current_result():
+    """The Result of the run this scorer is scoring a row for, or None outside one."""
+    return _current.get()
 
 
 def row_label(metadata, row_input):
@@ -205,8 +215,8 @@ def record_verdict(result, name, kind, metadata, row_input, passed):
 def ungraded(name, row):
     """A row a code scorer can't grade, such as one saved from a trace: it
     scores 1, so LaunchDarkly fails nothing on it, and the judges decide it."""
-    if current is not None:
-        current.ungraded.setdefault(name, []).append(row_label(row.metadata, row.input))
+    if current_result() is not None:
+        current_result().ungraded.setdefault(name, []).append(row_label(row.metadata, row.input))
     return 1.0
 
 
@@ -267,10 +277,10 @@ def score_decision(row, output):
     if expected is None or points is None:
         return ungraded("decision-matches-points", row)
     result = decision_matches_points(output, expected, points)
-    record_verdict(current, "decision-matches-points", "scorer", metadata, row.input, result.passed)
-    if current is not None and result.reasons:
+    record_verdict(current_result(), "decision-matches-points", "scorer", metadata, row.input, result.passed)
+    if current_result() is not None and result.reasons:
         answer = answer_of(output) or {}
-        current.misses.append(Miss(row_label(metadata, row.input), f"{expected}, {points} points",
+        current_result().misses.append(Miss(row_label(metadata, row.input), f"{expected}, {points} points",
                                    f"{answer.get('decision')}, {answer.get('score')} points" if answer
                                    else f"no decision: {str(output)[:120]}"))
     return result.score
@@ -285,9 +295,9 @@ def score_stylist_reply(row, output):
     sizes = json.loads(variables.get("product_facts") or "{}").get("sizes") or []
     catalog = [p["slug"] for p in json.loads(variables.get("catalog") or "[]")]
     result = stylist_reply_usable(output, sizes, catalog)
-    record_verdict(current, "stylist-reply-usable", "scorer", row.metadata, row.input, result.passed)
-    if result.reasons and current is not None:
-        current.misses.append(Miss(row_label(row.metadata, row.input), "a reply the page can use",
+    record_verdict(current_result(), "stylist-reply-usable", "scorer", row.metadata, row.input, result.passed)
+    if result.reasons and current_result() is not None:
+        current_result().misses.append(Miss(row_label(row.metadata, row.input), "a reply the page can use",
                                    "; ".join(result.reasons), answer=str(output)))
     return result.score
 
@@ -300,9 +310,9 @@ def score_case_note(row, output):
         return ungraded("case-note-covers-the-case", row)
     result = case_note_covers_the_case(output, metadata.get("expected_decision"),
                                        SIGNAL_POINTS.findall(row.input or ""))
-    record_verdict(current, "case-note-covers-the-case", "scorer", metadata, row.input, result.passed)
-    if result.reasons and current is not None:
-        current.misses.append(Miss(row_label(metadata, row.input), "the note the prompt asks for",
+    record_verdict(current_result(), "case-note-covers-the-case", "scorer", metadata, row.input, result.passed)
+    if result.reasons and current_result() is not None:
+        current_result().misses.append(Miss(row_label(metadata, row.input), "the note the prompt asks for",
                                    "; ".join(result.reasons),
                                    answer=output if isinstance(output, str) else json.dumps(output)))
     return result.score
@@ -312,7 +322,7 @@ def score_summary_names_decision(row, output):
     """demo_summary_names_decision (code_checks.py) on a dataset row. It's
     comparison only, so its failures aren't listed as misses."""
     result = demo_summary_names_decision(output)
-    record_verdict(current, "demo-summary-names-decision", "scorer", row.metadata, row.input, result.passed)
+    record_verdict(current_result(), "demo-summary-names-decision", "scorer", row.metadata, row.input, result.passed)
     return result.score
 
 
@@ -324,6 +334,16 @@ SCORERS = {"decision-matches-points": score_decision, "stylist-reply-usable": sc
 # held to 0 in LaunchDarkly so they never fail a row, kept out of the misses,
 # and shown in the summary's own "Comparison only" table.
 COMPARISON_ONLY = {"demo-summary-names-decision"}
+
+# The share of a run's rows each judge and scorer must pass for LaunchDarkly
+# to pass it on the run, unless the CI_EVALS entry's pass_rate says
+# otherwise. Without one LaunchDarkly holds each to its own default of 95%,
+# which one miss in an 18-row dataset fails. 0.8 allows three misses there,
+# and two of the tool-calling dataset's 13. A companion or comparison-only
+# scorer, held to 0 on each row, can't fail a run whatever its pass rate.
+# It doesn't change the summary's passed or failed, which, as the SDK has it
+# (EvalRunResult.passed), is no row failed, errored or pending.
+DEFAULT_PASS_RATE = 0.8
 
 # Scorer -> the criteria that check what it does, for the summary's "Same
 # verdict as". The case note's scorer checks its structure, as the first
@@ -355,7 +375,7 @@ STATEMENT_JUDGE = (
 )
 
 
-def statement_scorers(optimization_key):
+def statement_scorers(optimization_key, pass_rate=DEFAULT_PASS_RATE):
     optimization = next(o for o in AGENT_OPTIMIZATIONS if o["key"] == optimization_key)
     judge = bedrock_model({"model": {"name": optimization["judge_model"],
                                      "parameters": {"maxTokens": 500, "temperature": 0}}})
@@ -372,17 +392,17 @@ def statement_scorers(optimization_key):
             score = numeric_score(verdict.get("score"))
             if score is None:
                 raise ValueError(f"{name} gave no score: {verdict}")
-            record_verdict(current, name, "statement", row.metadata, row.input, score >= spec["threshold"])
-            if score < spec["threshold"] and current is not None:
-                current.misses.append(Miss(
+            record_verdict(current_result(), name, "statement", row.metadata, row.input, score >= spec["threshold"])
+            if score < spec["threshold"] and current_result() is not None:
+                current_result().misses.append(Miss(
                     row_label(row.metadata, row.input), f"{name} ≥ {spec['threshold']}",
                     f"{score:.2f}: {' '.join(str(verdict.get('reasoning')).split())[:200]}",
                     answer=str(output), reasoning=str(verdict.get("reasoning"))))
-            if current is not None:
-                current.judge_scores.setdefault(name, []).append(score)
+            if current_result() is not None:
+                current_result().judge_scores.setdefault(name, []).append(score)
             return score
 
-        return Scorer(name=name, fn=fn, threshold=spec["threshold"])
+        return Scorer(name=name, fn=fn, threshold=spec["threshold"], pass_rate_threshold=pass_rate)
 
     return [scorer(i, spec) for i, spec in enumerate(optimization["acceptance_statements"], 1)]
 
@@ -1006,7 +1026,6 @@ async def judge_thresholds(evals, judges, result):
 
 
 async def run_target(evals, target, variation_key, args):
-    global current
     spec = spec_for(target["config"])
     variation = next(v for v in spec["variations"] if v["ai_config_version_key"] == variation_key)
     key = args.dataset or (None if args.inline else library_key(target["dataset"]))
@@ -1014,7 +1033,10 @@ async def run_target(evals, target, variation_key, args):
     # in the summary and the baseline.
     label = f"{key} (LaunchDarkly)" if args.dataset else target["dataset"]
     try:
-        rows = file_rows(target["dataset"]) if key is None else library_rows(key)
+        # On a thread, as the reread after run() is: up to --parallel targets
+        # share this event loop, and a slow page of the Library's rows would
+        # otherwise hold up the others' model and judge calls while it waits.
+        rows = file_rows(target["dataset"]) if key is None else await asyncio.to_thread(library_rows, key)
         if key is not None:
             check_rows(rows, f"dataset {key!r}")
     except Exception as error:  # a timeout or bad JSON too: report it, run the other targets
@@ -1024,14 +1046,18 @@ async def run_target(evals, target, variation_key, args):
     result = Result(target["config"], variation_key, label, rows=len(rows),
                     dataset_key=key or "", dataset_sha=rows_sha(rows))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{stamp}"
+    # The dataset is in the key too: with --parallel, one variation can start
+    # on two of its config's datasets in the same second.
+    dataset_part = key or target["dataset"].removesuffix(".jsonl").replace("_", "-")
+    result.key = f"ci-{args.label}-{target['config']}-{variation_key}-{dataset_part}-{stamp}"
     tools = swag_tools.eval_tools() if target.get("tools") == "swag-assistant" else []
     result.tools = [t.key for t in tools]
     judges = judges_for(target, spec)
+    pass_rate = target.get("pass_rate", DEFAULT_PASS_RATE)
     print(f"running {target['config']}/{variation_key} on {len(rows)} rows of "
           + (f"the Library's {key}" if key else f"datasets/{target['dataset']}, inline")
           + (f" with tools {', '.join(result.tools)}" if tools else ""), flush=True)
-    current = result
+    token = _current.set(result)
     try:
         thresholds = await judge_thresholds(evals, judges, result)
         run = await evals.run(
@@ -1054,13 +1080,15 @@ async def run_target(evals, target, variation_key, args):
             # before they're handed on, and the other datasets carry what the
             # tools found.
             tools=tools,
-            criteria=[Scorer(name=name, fn=SCORERS[name]) if name not in COMPARISON_ONLY
+            criteria=[Scorer(name=name, fn=SCORERS[name], pass_rate_threshold=pass_rate)
+                      if name not in COMPARISON_ONLY
                       else Scorer(name=name, fn=SCORERS[name], threshold=0.0)
                       for name in target.get("scorers", [])]
-            + (statement_scorers(target["statements"]) if "statements" in target else [])
+            + (statement_scorers(target["statements"], pass_rate) if "statements" in target else [])
             # A companion is held to 0 here, so LaunchDarkly never fails a
             # row on it; its own threshold applies in the summary alone.
             + [Judge(key=j["judgeConfigKey"], ground_truth_context=j.get("ground_truth"),
+                     pass_rate_threshold=pass_rate,
                      **({"threshold": j["threshold"]} if "threshold" in j else {}))
                if companion_of is None else Judge(key=j["judgeConfigKey"], threshold=0.0)
                for j, _, companion_of in judges
@@ -1073,7 +1101,7 @@ async def run_target(evals, target, variation_key, args):
         result.error = f"{type(error).__name__}: {error}"
         return result
     finally:
-        current = None
+        _current.reset(token)
     if key is not None:
         # run() read the dataset again itself, by key, with no version to
         # pin, so a row added or edited in LaunchDarkly since run_target read
@@ -1474,9 +1502,13 @@ async def main(args):
     baseline = load_baseline(args.baseline)
     evals = init_evaluations(project_key=os.environ["LD_PROJECT_KEY"], api_key=os.environ["LD_API_KEY"],
                              sdk_key=os.environ["LD_SDK_KEY"])
-    results = []
-    try:
-        for target, variation in pairs:
+    # Up to --parallel pairs at once, each its own run in LaunchDarkly, and
+    # --concurrency rows at once within each. The results keep the pairs'
+    # order, so the summary reads the same however they finished.
+    limit = asyncio.Semaphore(max(1, args.parallel))
+
+    async def evaluate(target, variation):
+        async with limit:
             spec = next((v for v in spec_for(target["config"])["variations"]
                          if v["ai_config_version_key"] == variation), None)
             if is_jev(spec) and not os.getenv("TYPESAFE_API_KEY"):
@@ -1499,7 +1531,10 @@ async def main(args):
             else:
                 result = await run_target(evals, target, variation, args)
             result.served_by = served[target["config"]].get(variation, [])
-            results.append(result)
+            return result
+
+    try:
+        results = list(await asyncio.gather(*(evaluate(t, v) for t, v in pairs)))
     finally:
         await shutdown()
     text = markdown(results, baseline) + note + warning + seed_note(args, pairs)
@@ -1537,7 +1572,9 @@ if __name__ == "__main__":
     parser.add_argument("--replace", nargs=2, action="append", metavar=("OLD", "NEW"),
                         help="replace OLD with NEW in the prompt; repeat for more")
     parser.add_argument("--label", default="local", help="goes in each run's key, such as pr-12")
-    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--concurrency", type=int, default=4, help="rows at once within each run")
+    parser.add_argument("--parallel", type=int, default=4,
+                        help="runs at once, each a config's variation on one dataset; 1 runs them in turn")
     parser.add_argument("--summary-file", default=os.getenv("GITHUB_STEP_SUMMARY"))
     parser.add_argument("--json-out")
     parser.add_argument("--changed", metavar="BASE",

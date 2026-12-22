@@ -119,9 +119,12 @@ permissions:
   contents: read
 
 # A new push to a pull request replaces its run. Runs on main queue instead,
-# so each one's results reach the baseline.
+# so each one's results reach the baseline. A manual run on any other branch
+# is grouped by its config too, so runs of different configs go at once.
+# Within a run, ci_eval.py evaluates up to four variation-and-dataset pairs
+# at once (--parallel).
 concurrency:
-  group: evals-${{ github.ref }}
+  group: evals-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.config && format('-{0}', inputs.config) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
