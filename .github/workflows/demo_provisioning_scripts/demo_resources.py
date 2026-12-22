@@ -2361,18 +2361,21 @@ AI_CONFIGS = [
           'description': 'What every shopper gets today.',
           # No temperature on either model, so the rollout compares the
           # models alone: Bedrock refuses a request that sends Opus 5.5 one.
-          # The same token limit for the same reason. Opus thinks before it
-          # answers and the thinking counts against the limit, so at 400 it
-          # ran out before writing the JSON and every note came back empty.
+          # No token limit on any variation, for the same reason and because
+          # a limit only breaks reasoning models: their thinking counts
+          # against it. Opus came back empty at 400, and at 1000 GLM 5.3 cut
+          # off half its notes and Nemotron 3.5 Lightning all of them before
+          # the JSON began. The prompt keeps a note short, and with no limit
+          # each provider uses the model's own maximum.
           'model': {'modelName': _SONNET_ID,
-                    'parameters': {'maxTokens': 1000}},
+                    'parameters': {}},
           'messages': _PERSONAL_STYLIST_MESSAGES},
          {'ai_config_version_key': 'claude-opus-5-5',
           'ai_model_config_key': _OPUS,
           'ai_config_version_name': 'Claude Opus 5.5',
           'description': 'The upgrade, released with a guarded rollout.',
           'model': {'modelName': _OPUS_ID,
-                    'parameters': {'maxTokens': 1000}},
+                    'parameters': {}},
           'messages': _PERSONAL_STYLIST_MESSAGES},
          # The same prompt on GLM 5.3, an open model from Fireworks, to
          # compare with Sonnet 4.6 in CI_EVALS. Not in the guarded rollout,
@@ -2383,7 +2386,7 @@ AI_CONFIGS = [
           'description': 'The same prompt on GLM 5.3, an open model served by '
                          'Fireworks. Serves no one until it is targeted.',
           'model': {'modelName': _GLM_ID,
-                    'parameters': {'maxTokens': 1000}},
+                    'parameters': {}},
           'messages': _PERSONAL_STYLIST_MESSAGES},
          # The small tier: the same prompt on Haiku 4.5 and on Nemotron 3.5
          # Lightning, NVIDIA's small model. No rule serves either.
@@ -2393,7 +2396,7 @@ AI_CONFIGS = [
           'description': 'The same prompt on Claude Haiku 4.5, the small closed model set '
                          'against Nemotron 3.5 Lightning. Serves no one until it is targeted.',
           'model': {'modelName': _HAIKU_ID,
-                    'parameters': {'maxTokens': 1000}},
+                    'parameters': {}},
           'messages': _PERSONAL_STYLIST_MESSAGES},
          {'ai_config_version_key': 'fireworks-nemotron',
           'ai_model_config_key': _NEMOTRON,
@@ -2401,7 +2404,7 @@ AI_CONFIGS = [
           'description': 'The same prompt on Nemotron 3.5 Lightning, a small open model served by '
                          'Fireworks. Serves no one until it is targeted.',
           'model': {'modelName': _NEMOTRON_ID,
-                    'parameters': {'maxTokens': 1000}},
+                    'parameters': {}},
           'messages': _PERSONAL_STYLIST_MESSAGES}],
      'judges': [{'judgeConfigKey': 'togglewear-accuracy-judge', 'samplingRate': 1.0},
                 {'judgeConfigKey': 'togglewear-relevance-judge', 'samplingRate': 1.0},
