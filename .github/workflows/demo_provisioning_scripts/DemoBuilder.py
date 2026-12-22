@@ -351,8 +351,9 @@ class DemoBuilder:
                   + (f" ({judges} judge{'s' if judges > 1 else ''} on each variation)" if judges else ""))
             # A rollout marked start_at_build False is defined for a user to
             # start live, from the UI, with the metrics it lists.
-            if spec.get("guarded_rollout", {}).get("start_at_build", True):
-                self.start_ai_config_guarded_rollout(key, env, spec["guarded_rollout"])
+            rollout = spec.get("guarded_rollout")
+            if rollout and rollout.get("start_at_build", True):
+                self.start_ai_config_guarded_rollout(key, env, rollout)
             # Last, once the config is on: the trigger switches the default
             # rule, which has to exist and be serving for that to mean anything.
             if spec.get("adaptive_trigger"):
