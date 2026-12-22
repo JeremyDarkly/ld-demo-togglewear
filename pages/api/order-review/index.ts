@@ -70,6 +70,7 @@ import {
   type OrderReviewAgentKey,
   type OrderReviewEvent,
   type OrderReviewRequest,
+  revenueOutcomes,
   underReview,
 } from "@/lib/orderReview";
 import { orderReviewTools } from "@/lib/orderReviewTools";
@@ -614,6 +615,18 @@ export async function runGraph(
         decision === verdict.decision ? verdict.summary : assessOrder(underReview(order)).summary,
     };
     answer(assessment);
+    // The money the decision stopped, held or declined, and a decline the
+    // rules would have approved, on the decision's own run so each carries
+    // the variation that made it. The rules' answer is the one
+    // decision-matches-points checks the model against.
+    const rulesDecision = decisionFor(score);
+    for (const outcome of revenueOutcomes(decision, rulesDecision, order.total)) {
+      track(
+        outcome.key,
+        { ...(nodeRuns.get(decider.key)?.trackData ?? graphTrackData), orderRef: order.ref, decision, rulesDecision },
+        outcome.value,
+      );
+    }
     span.setAttribute("orderReview.decision", decision);
     span.setAttribute("orderReview.score", score);
 

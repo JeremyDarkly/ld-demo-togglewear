@@ -90,3 +90,34 @@ export async function streamOrderReview(
   }
   if (buffered.trim()) onEvent(JSON.parse(buffered));
 }
+
+// Order Review's business outcome, which the Decision Policy judge's score
+// is not: the money each decision stops. A held order is revenue waiting on
+// a human, a declined one revenue gone, and a declined order that the risk
+// rules would have approved (decisionFor in lib/fraudAgent.ts, the answer
+// decision-matches-points checks against) stands in for a false decline,
+// a sale lost to a good customer. Each is its own event because a metric
+// counts an event key, not what the event's data says, and each carries the
+// order's total, discount and tax included, as order-placed does, so a
+// numeric metric on it reads in dollars (METRICS in demo_resources.py).
+export const ORDER_REVENUE_HELD_KEY = "order-review-revenue-held";
+export const ORDER_REVENUE_DECLINED_KEY = "order-review-revenue-declined";
+export const ORDER_FALSE_DECLINE_KEY = "order-review-false-decline";
+
+export type RevenueOutcome = { key: string; value: number };
+
+// What to send for one review: the decision the store acts on, what the
+// rules call for from the same points, and the order's total. An approved
+// order sends nothing here; order-placed counts it once it is charged.
+export function revenueOutcomes(
+  decision: FraudAssessment["decision"],
+  rulesDecision: FraudAssessment["decision"],
+  total: number,
+): RevenueOutcome[] {
+  const value = Math.max(0, Math.round(total * 100) / 100);
+  if (decision === "review") return [{ key: ORDER_REVENUE_HELD_KEY, value }];
+  if (decision !== "decline") return [];
+  const outcomes = [{ key: ORDER_REVENUE_DECLINED_KEY, value }];
+  if (rulesDecision === "approve") outcomes.push({ key: ORDER_FALSE_DECLINE_KEY, value });
+  return outcomes;
+}
