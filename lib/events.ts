@@ -21,10 +21,11 @@ export const EVENTS = {
   // product added in the size the stylist picked, or the stylist's pairing.
   stylistSuggestionAdded: "stylist-suggestion-added",
   // And for the Swag Assistant: a product it recommended, added from its
-  // card in the chat or from the product page while the chat that
-  // recommended it is still open. Its metric value is the price the shopper
-  // pays, so the same event backs a conversion metric and a revenue one, and
-  // an experiment can ask whether Member Concierge earns what it costs.
+  // card in the chat or from the product page any time in the conversation
+  // that recommended it, until Reset starts a new one. Its metric value is
+  // what the cart charges for it, discounts applied and before tax, so the
+  // same event backs a conversion metric and a revenue one, and an
+  // experiment can ask whether Member Concierge earns what it costs.
   swagAssistantSuggestionAdded: "swag-assistant-suggestion-added",
   checkoutStarted: "checkout-started",
   // Carries the order total as its metric value, so a metric can measure

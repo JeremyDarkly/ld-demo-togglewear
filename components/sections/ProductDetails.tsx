@@ -18,7 +18,8 @@ import { sizeChartFor, type SizeChart } from "@/lib/sizeGuide";
 import { CATALOG_FLAG, useStockBadge } from "@/lib/catalog";
 import { EVENTS, useTrack } from "@/lib/events";
 import { recordFlagError } from "@/lib/flagErrors";
-import { pricePaid, recommendedIn } from "@/lib/swagAssistant";
+import { itemPricePaid } from "@/lib/cart";
+import { recommendedIn } from "@/lib/swagAssistant";
 
 class UnknownSkuError extends Error {
   name = "UnknownSkuError";
@@ -80,7 +81,7 @@ export default function ProductDetails({
   const [guideFailed, setGuideFailed] = useState(false);
   const [addFailed, setAddFailed] = useState(false);
   const stockBadge = useStockBadge(product.slug);
-  const { add } = useCart();
+  const { add, promo } = useCart();
   const client = useLDClient();
   const track = useTrack();
   const { messages } = useSwagAssistant();
@@ -110,12 +111,15 @@ export default function ProductDetails({
       }
       // A shopper who clicked through from a Swag Assistant recommendation
       // and added it here took the assistant's advice as surely as one who
-      // pressed Add in the chat, so it counts the same.
+      // pressed Add in the chat, so it counts the same. The credit lasts for
+      // the conversation, not for the panel being open: closing the panel to
+      // see the page (on a phone it covers it) is part of following the
+      // advice. Reset starts a new conversation and ends the credit.
       if (recommendedIn(messages, product.slug)) {
         track(
           EVENTS.swagAssistantSuggestionAdded,
           { slug: product.slug, size, source: "swag-assistant", path: "product-page" },
-          pricePaid(product, isMember),
+          itemPricePaid(product, size, variant, promo),
         );
       }
       setAddFailed(false);

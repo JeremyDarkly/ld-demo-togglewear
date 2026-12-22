@@ -673,10 +673,10 @@ METRICS = [
     # The Swag Assistant's business outcome, which thumbs and judges are not:
     # the storefront sends it (lib/events.ts) when a product the chat
     # recommended goes in the cart, from Add on its card in the chat or from
-    # its product page while that chat is open. Two metrics on the one event,
+    # its product page later in the conversation that recommended it. Two metrics on the one event,
     # as Order Placed and Order Revenue are: whether shoppers took a
     # recommendation, and what the recommendations sold, the event's value
-    # being the price paid. The second is what answers whether Member
+    # being what the cart charges for it, discounts applied, before tax. The second is what answers whether Member
     # Concierge earns its cost for Gold members.
     {'metric_key': 'swag-assistant-suggestion-added',
      'metric_name': 'Swag Assistant Suggestion Added',

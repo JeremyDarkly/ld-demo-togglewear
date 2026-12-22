@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useCart } from "@/components/cart/CartProvider";
+import { useShopper } from "@/components/ui/ShopperProvider";
 import ThumbButton from "@/components/ui/ThumbButton";
 import { type PastOrder } from "@/lib/account";
-import { resolveLines } from "@/lib/cart";
+import { itemPricePaid, resolveLines } from "@/lib/cart";
 import { EVENTS, useTrack } from "@/lib/events";
 import { formatPrice, memberPriceUsd, type Product } from "@/lib/products";
 import {
   SUGGESTED_PROMPTS,
-  pricePaid,
   type ChatMessage,
   type FeedbackKind,
   type GuardrailBlockNote,
@@ -29,7 +29,8 @@ function ChatProduct({
   product: Product;
   memberPricing: boolean;
 }) {
-  const { add } = useCart();
+  const { add, promo } = useCart();
+  const { variant } = useShopper();
   const track = useTrack();
   const [added, setAdded] = useState(false);
 
@@ -82,7 +83,7 @@ function ChatProduct({
           track(
             EVENTS.swagAssistantSuggestionAdded,
             { ...data, path: "chat" },
-            pricePaid(product, memberPricing),
+            itemPricePaid(product, size, variant, promo),
           );
           setAdded(true);
         }}
