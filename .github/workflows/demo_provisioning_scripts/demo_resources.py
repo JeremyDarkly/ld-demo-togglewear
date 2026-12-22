@@ -2902,8 +2902,11 @@ PLAYGROUNDS = [
 # variation's: 'swag-assistant' is swag_tools.py's, and every other entry runs
 # with none. judges are judges to run besides the attached ones, such as the
 # tool-use judge, each with its threshold and, as ground_truth, the context
-# filled in from the row's variables for its {{ground_truth_context}}. A
-# config can have more than one entry, each with a dataset of its own.
+# filled in from the row's variables for its {{ground_truth_context}}.
+# pass_rate is the share of rows each judge and scorer must pass for
+# LaunchDarkly to pass it on the run, 0.8 when not set (ci_eval.py's
+# DEFAULT_PASS_RATE). A config can have more than one entry, each with a
+# dataset of its own.
 # The Swag Assistant's variations for the open-vs-closed comparison (see
 # _KIMI), evaluated with the ones targeting serves on both its datasets:
 # Standard's open pair, and Member Concierge's frontier and small pairs less

@@ -325,6 +325,16 @@ SCORERS = {"decision-matches-points": score_decision, "stylist-reply-usable": sc
 # and shown in the summary's own "Comparison only" table.
 COMPARISON_ONLY = {"demo-summary-names-decision"}
 
+# The share of a run's rows each judge and scorer must pass for LaunchDarkly
+# to pass it on the run, unless the CI_EVALS entry's pass_rate says
+# otherwise. Without one LaunchDarkly holds each to its own default of 95%,
+# which one miss in an 18-row dataset fails. 0.8 allows three misses there,
+# and two of the tool-calling dataset's 13. A companion or comparison-only
+# scorer, held to 0 on each row, can't fail a run whatever its pass rate.
+# It doesn't change the summary's passed or failed, which, as the SDK has it
+# (EvalRunResult.passed), is no row failed, errored or pending.
+DEFAULT_PASS_RATE = 0.8
+
 # Scorer -> the criteria that check what it does, for the summary's "Same
 # verdict as". The case note's scorer checks its structure, as the first
 # acceptance statement does; the second, that every fact is grounded, is a
@@ -355,7 +365,7 @@ STATEMENT_JUDGE = (
 )
 
 
-def statement_scorers(optimization_key):
+def statement_scorers(optimization_key, pass_rate=DEFAULT_PASS_RATE):
     optimization = next(o for o in AGENT_OPTIMIZATIONS if o["key"] == optimization_key)
     judge = bedrock_model({"model": {"name": optimization["judge_model"],
                                      "parameters": {"maxTokens": 500, "temperature": 0}}})
@@ -382,7 +392,7 @@ def statement_scorers(optimization_key):
                 current.judge_scores.setdefault(name, []).append(score)
             return score
 
-        return Scorer(name=name, fn=fn, threshold=spec["threshold"])
+        return Scorer(name=name, fn=fn, threshold=spec["threshold"], pass_rate_threshold=pass_rate)
 
     return [scorer(i, spec) for i, spec in enumerate(optimization["acceptance_statements"], 1)]
 
@@ -1028,6 +1038,7 @@ async def run_target(evals, target, variation_key, args):
     tools = swag_tools.eval_tools() if target.get("tools") == "swag-assistant" else []
     result.tools = [t.key for t in tools]
     judges = judges_for(target, spec)
+    pass_rate = target.get("pass_rate", DEFAULT_PASS_RATE)
     print(f"running {target['config']}/{variation_key} on {len(rows)} rows of "
           + (f"the Library's {key}" if key else f"datasets/{target['dataset']}, inline")
           + (f" with tools {', '.join(result.tools)}" if tools else ""), flush=True)
@@ -1054,13 +1065,15 @@ async def run_target(evals, target, variation_key, args):
             # before they're handed on, and the other datasets carry what the
             # tools found.
             tools=tools,
-            criteria=[Scorer(name=name, fn=SCORERS[name]) if name not in COMPARISON_ONLY
+            criteria=[Scorer(name=name, fn=SCORERS[name], pass_rate_threshold=pass_rate)
+                      if name not in COMPARISON_ONLY
                       else Scorer(name=name, fn=SCORERS[name], threshold=0.0)
                       for name in target.get("scorers", [])]
-            + (statement_scorers(target["statements"]) if "statements" in target else [])
+            + (statement_scorers(target["statements"], pass_rate) if "statements" in target else [])
             # A companion is held to 0 here, so LaunchDarkly never fails a
             # row on it; its own threshold applies in the summary alone.
             + [Judge(key=j["judgeConfigKey"], ground_truth_context=j.get("ground_truth"),
+                     pass_rate_threshold=pass_rate,
                      **({"threshold": j["threshold"]} if "threshold" in j else {}))
                if companion_of is None else Judge(key=j["judgeConfigKey"], threshold=0.0)
                for j, _, companion_of in judges
