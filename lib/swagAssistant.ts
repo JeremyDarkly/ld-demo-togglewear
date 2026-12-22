@@ -11,6 +11,15 @@ import { type PastOrder } from "@/lib/account";
 // browser reads the same flag to show which variation is serving right now.
 export const SWAG_ASSISTANT_KEY = "swag-assistant";
 
+// Whether a product was among those the assistant showed in this
+// conversation, so an add from its product page can count as taking the
+// assistant's advice. Reset clears the conversation, and with it the credit.
+export function recommendedIn(messages: ChatMessage[], slug: string): boolean {
+  return messages.some(
+    (m) => m.role === "assistant" && (m.products ?? []).some((p) => p.slug === slug),
+  );
+}
+
 // Which variation of the Swag Assistant AI Config wrote a reply, shown under
 // it so a demo can point at the variation without opening LaunchDarkly.
 export type ServedBy = { variation: string; model: string };

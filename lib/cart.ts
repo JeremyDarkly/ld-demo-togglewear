@@ -216,3 +216,22 @@ export function upsellsFor(
 
   return picked.slice(0, 3);
 }
+
+// What one of a product costs the shopper once the cart's own discount rules
+// apply: the unrounded loyalty rate for members, or an applied WELCOME or
+// COMEBACK code for everyone else, before tax. It runs the product through
+// cartTotals rather than repeating those rules, so a value tracked at the add
+// (swag-assistant-suggestion-added) always agrees with what the cart charges.
+export function itemPricePaid(
+  product: Product,
+  size: string,
+  variant: PricingVariant,
+  promo?: string | null,
+): number {
+  const totals = cartTotals(
+    [{ slug: product.slug, size, quantity: 1, product }],
+    variant,
+    promo,
+  );
+  return Math.round((totals.subtotal - totals.discount) * 100) / 100;
+}

@@ -670,6 +670,34 @@ METRICS = [
      'success_criteria': 'HigherThanBaseline',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'personal-stylist', 'togglewear']},
+    # The Swag Assistant's business outcome, which thumbs and judges are not:
+    # the storefront sends it (lib/events.ts) when a product the chat
+    # recommended goes in the cart, from Add on its card in the chat or from
+    # its product page later in the conversation that recommended it. Two metrics on the one event,
+    # as Order Placed and Order Revenue are: whether shoppers took a
+    # recommendation, and what the recommendations sold, the event's value
+    # being what the cart charges for it, discounts applied, before tax. The second is what answers whether Member
+    # Concierge earns its cost for Gold members.
+    {'metric_key': 'swag-assistant-suggestion-added',
+     'metric_name': 'Swag Assistant Suggestion Added',
+     'event_key': 'swag-assistant-suggestion-added',
+     'metric_description': 'Added a product the Swag Assistant recommended to the cart, from the '
+                           'chat or from its product page.',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'swag-assistant', 'togglewear']},
+    {'metric_key': 'swag-assistant-suggestion-revenue',
+     'metric_name': 'Swag Assistant Suggestion Revenue',
+     'event_key': 'swag-assistant-suggestion-added',
+     'metric_description': 'What the products the Swag Assistant recommended sold, in US dollars '
+                           'at the price the shopper pays.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'swag-assistant', 'revenue', 'togglewear']},
     {'metric_key': 'ai-total-tokens',
      'metric_name': 'AI Total Tokens',
      'event_key': '$ld:ai:tokens:total',

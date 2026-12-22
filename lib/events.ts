@@ -20,6 +20,13 @@ export const EVENTS = {
   // The same exception for the Personal Stylist's guarded rollout: the
   // product added in the size the stylist picked, or the stylist's pairing.
   stylistSuggestionAdded: "stylist-suggestion-added",
+  // And for the Swag Assistant: a product it recommended, added from its
+  // card in the chat or from the product page any time in the conversation
+  // that recommended it, until Reset starts a new one. Its metric value is
+  // what the cart charges for it, discounts applied and before tax, so the
+  // same event backs a conversion metric and a revenue one, and an
+  // experiment can ask whether Member Concierge earns what it costs.
+  swagAssistantSuggestionAdded: "swag-assistant-suggestion-added",
   checkoutStarted: "checkout-started",
   // Carries the order total as its metric value, so a metric can measure
   // revenue per visitor rather than only whether an order happened.
