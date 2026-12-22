@@ -65,6 +65,12 @@ test("the chat header names Fireworks models readably", () => {
   // OpenAI's open model is written GPT-OSS, and its size is part of its name.
   assert.equal(servedByFor("x", "accounts/fireworks/models/gpt-oss-120b").model, "GPT-OSS 120B");
   assert.equal(servedByFor("fireworks-gpt-oss-concierge", "x").variation, "Fireworks GPT-OSS Concierge");
+  // The open models the comparison runs on.
+  assert.equal(servedByFor("x", "accounts/fireworks/models/kimi-k3").model, "Kimi K3");
+  assert.equal(servedByFor("x", "accounts/fireworks/models/deepseek-v4p1-flash").model, "DeepSeek V4.1 Flash");
+  assert.equal(servedByFor("x", "accounts/fireworks/models/glm-5p3").model, "GLM 5.3");
+  // A mixture of experts' active size, a3b, is no more its name than 30b.
+  assert.equal(servedByFor("x", "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b").model, "Nemotron Lightning 3.5");
 });
 
 test("the Bedrock names the header already showed are unchanged", () => {

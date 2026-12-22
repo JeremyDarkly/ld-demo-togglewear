@@ -51,7 +51,9 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
       // Meta runs the version into the name: "llama4-maverick-17b-instruct"
       // is Llama 4 Maverick.
       model.push("Llama", word.slice("llama".length));
-    } else if (/^(\d+b|instruct)$/i.test(word)) {
+    } else if (/^(\d+b|a\d+b|instruct)$/i.test(word)) {
+      // Sizes, a mixture of experts' active size (a3b) among them, aren't
+      // part of the name a room reads.
       continue;
     } else {
       model.push(word.charAt(0).toUpperCase() + word.slice(1));
