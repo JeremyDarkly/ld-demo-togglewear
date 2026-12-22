@@ -1033,7 +1033,10 @@ async def run_target(evals, target, variation_key, args):
     # in the summary and the baseline.
     label = f"{key} (LaunchDarkly)" if args.dataset else target["dataset"]
     try:
-        rows = file_rows(target["dataset"]) if key is None else library_rows(key)
+        # On a thread, as the reread after run() is: up to --parallel targets
+        # share this event loop, and a slow page of the Library's rows would
+        # otherwise hold up the others' model and judge calls while it waits.
+        rows = file_rows(target["dataset"]) if key is None else await asyncio.to_thread(library_rows, key)
         if key is not None:
             check_rows(rows, f"dataset {key!r}")
     except Exception as error:  # a timeout or bad JSON too: report it, run the other targets
