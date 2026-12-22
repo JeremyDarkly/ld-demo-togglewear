@@ -28,7 +28,9 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
     .replace(/(\d)p(\d)/g, "$1.$2")
     .replace(/^(us|eu|apac|global)\./, "")
     .replace(/^[a-z]+\./, "")
-    .replace(/-\d{8}.*$|-v\d.*$|(-\d+)?:\d+$/, "")
+    // Bedrock's version suffix, -v1:0, not a version in the name, as
+    // DeepSeek's deepseek-v4-pro has.
+    .replace(/-\d{8}.*$|-v\d+:\d+$|(-\d+)?:\d+$/, "")
     .split("-");
 
   const model: string[] = [];
@@ -36,7 +38,14 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
     const previous = model[model.length - 1];
     if (/^\d+$/.test(word) && previous && /^\d+(\.\d+)*$/.test(previous)) {
       model[model.length - 1] = `${previous}.${word}`;
-    } else if (/^(gpt|glm)$/i.test(word)) {
+    } else if (/^(gpt|glm|oss)$/i.test(word)) {
+      model.push(word.toUpperCase());
+    } else if (/^\d+b$/i.test(word) && previous === "OSS") {
+      // gpt-oss comes in sizes that are its whole name: GPT-OSS 120B.
+      model.push(word.toUpperCase());
+    } else if (/^deepseek$/i.test(word)) {
+      model.push("DeepSeek");
+    } else if (/^v\d+(\.\d+)*$/i.test(word)) {
       model.push(word.toUpperCase());
     } else if (/^llama\d+$/i.test(word)) {
       // Meta runs the version into the name: "llama4-maverick-17b-instruct"
@@ -52,10 +61,18 @@ export function servedByFor(variationKey: string, modelName: string): ServedBy {
   return {
     variation: variationKey
       .split("-")
-      .map((w) => (/^(gpt|glm)$/i.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
-      .join(" "),
-    // OpenAI writes its versions hyphenated: GPT-6 Luna, not GPT 6 Luna.
-    model: model.join(" ").replace(/\bGPT (\d)/, "GPT-$1"),
+      .map((w) =>
+        /^(gpt|glm|oss|v\d+)$/i.test(w)
+          ? w.toUpperCase()
+          : /^deepseek$/i.test(w)
+            ? "DeepSeek"
+            : w.charAt(0).toUpperCase() + w.slice(1),
+      )
+      .join(" ")
+      .replace(/\bGPT OSS\b/, "GPT-OSS"),
+    // OpenAI writes its versions hyphenated: GPT-6 Luna, not GPT 6 Luna, and
+    // its open model GPT-OSS.
+    model: model.join(" ").replace(/\bGPT (\d)/, "GPT-$1").replace(/\bGPT OSS\b/, "GPT-OSS"),
   };
 }
 

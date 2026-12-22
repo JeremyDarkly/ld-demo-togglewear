@@ -1413,6 +1413,19 @@ _SWAG_ASSISTANT_OPENING = (
     "with {{shopper_name}}, whose loyalty tier is {{loyalty_tier}}.\n\n"
 )
 
+# Member Concierge's prompt, shared by its variations on Sonnet, Kimi, Haiku
+# and gpt-oss, so they can only differ in their model.
+_SWAG_CONCIERGE_MESSAGES = [{'role': 'system', 'content': (
+    _SWAG_ASSISTANT_OPENING
+    + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
+      "the shopper is choosing, compare two or three options and say who each one "
+      "suits. When size matters, use the size chart from get-product-details to "
+      "recommend a size and explain the fit. When the shopper is a member, quote their "
+      "member price and mention any perk that applies. Write plain text with no "
+      "markdown, headings or bullet points, and separate paragraphs with a blank "
+      "line.\n\n"
+    + _SWAG_ASSISTANT_GROUNDING)}]
+
 # The Personal Stylist's prompt: how to write a note, then the facts it is
 # written from. The facts go in a user message because Bedrock's Claude
 # models refuse a conversation that is only a system message.
@@ -1647,6 +1660,45 @@ _LLAMA_ID = 'us.meta.llama4-maverick-17b-instruct-v1:0'
 # The store reads its key from FIREWORKS_API_KEY.
 _GLM_FLASH = 'Fireworks-AI.accounts-fireworks-models-glm-5p3-flash-912fb770'
 _GLM_FLASH_ID = 'accounts/fireworks/models/glm-5p3-flash'
+# More open models on Fireworks, for the open-vs-closed comparison in
+# CI_EVALS. Each open model is set against the closed model it could
+# replace, on the same prompt, tools and judges, so the model is the only
+# thing that changes. A pair is matched on the job and the model's class,
+# not on price, since the question is whether the open model holds up in
+# that job for less.
+#
+# One pair per job can't tell "open models do worse here" from "this one
+# model does", so the two jobs compared in full get two pairs each, one per
+# tier, on the same prompt: a frontier pair, Sonnet 4.6 against a large
+# open model, and a small pair, Haiku 4.5 against a small open one. Haiku is
+# the small closed model in both, so the small tier compares across jobs.
+#
+#   Member Concierge (the Swag Assistant's fuller answers, four tools):
+#     Sonnet 4.6 vs Kimi K2.6, a frontier-class open model built for
+#     agentic tool use; Haiku 4.5 vs gpt-oss-120b, a small open model with
+#     solid tool calling, from a fourth family.
+#   Personal Stylist (one call whose JSON the page acts on):
+#     Sonnet 4.6 vs DeepSeek V4 Pro; Haiku 4.5 vs DeepSeek V4 Flash. One
+#     family at two sizes, so this job also shows how an open family scales.
+#     Sonnet is the config's default and its guarded rollout's control; Opus
+#     5.5, the rollout's target, is a class above, so it isn't a match.
+#   Standard (the Swag Assistant's short answers), one pair only, as a
+#     bonus: Nova 2 Lite vs GLM 5.3 Flash, both small models made for
+#     volume. It is the same assistant as Member Concierge on a shorter
+#     prompt, so a second pair there would add the least.
+#
+# Four open families, GLM, Kimi, OpenAI's gpt-oss and DeepSeek, so a result
+# says something about open models rather than one lab's. All are in
+# LaunchDarkly's catalog, which carries Fireworks' price, so their cost
+# compares as Bedrock's does.
+_KIMI = 'Fireworks-AI.accounts-fireworks-models-kimi-k2p6-1b20307f'
+_KIMI_ID = 'accounts/fireworks/models/kimi-k2p6'
+_DEEPSEEK_PRO = 'Fireworks-AI.accounts-fireworks-models-deepseek-v4-pro-dea5ac18'
+_DEEPSEEK_PRO_ID = 'accounts/fireworks/models/deepseek-v4-pro'
+_GPT_OSS = 'Fireworks-AI.accounts-fireworks-models-gpt-oss-120b-a05c2048'
+_GPT_OSS_ID = 'accounts/fireworks/models/gpt-oss-120b'
+_DEEPSEEK_FLASH = 'Fireworks-AI.accounts-fireworks-models-deepseek-v4-flash-2f9863ac'
+_DEEPSEEK_FLASH_ID = 'accounts/fireworks/models/deepseek-v4-flash'
 # A model deployed in Azure AI Foundry, which no catalog has, so it is the
 # project's own model config (MODEL_CONFIGS), with the free-text provider
 # "Azure AI Foundry", made only when AZURE_FOUNDRY_DEPLOYMENT names the
@@ -2173,16 +2225,43 @@ AI_CONFIGS = [
                          'explains fit. Served to Gold and Platinum members.',
           'model': {'modelName': _SONNET_ID,
                     'parameters': {'maxTokens': 900, 'temperature': 0.6}},
-          'messages': [{'role': 'system', 'content': (
-              _SWAG_ASSISTANT_OPENING
-              + "Answer like a knowledgeable store concierge, in up to two short paragraphs. When "
-                "the shopper is choosing, compare two or three options and say who each one "
-                "suits. When size matters, use the size chart from get-product-details to "
-                "recommend a size and explain the fit. When the shopper is a member, quote their "
-                "member price and mention any perk that applies. Write plain text with no "
-                "markdown, headings or bullet points, and separate paragraphs with a blank "
-                "line.\n\n"
-              + _SWAG_ASSISTANT_GROUNDING)}]},
+          'messages': _SWAG_CONCIERGE_MESSAGES},
+         # Member Concierge's prompt on Kimi K2.6, an open model from
+         # Fireworks, to compare with Sonnet 4.6 on cost and judge scores.
+         # No rule serves it.
+         {'ai_config_version_key': 'fireworks-kimi-concierge',
+          'ai_model_config_key': _KIMI,
+          'ai_config_version_name': 'Member Concierge on Fireworks',
+          'description': 'Member Concierge\'s fuller prompt on Kimi K2.6, an open model served '
+                         'by Fireworks. Serves no one until it is targeted.',
+          # More room than Sonnet's 900, as for GLM: Kimi can reason before
+          # it answers, and that counts against maxTokens. The prompt, not
+          # the limit, keeps the reply to two paragraphs.
+          'model': {'modelName': _KIMI_ID,
+                    'parameters': {'maxTokens': 1600, 'temperature': 0.6}},
+          'messages': _SWAG_CONCIERGE_MESSAGES},
+         # The small tier of the same comparison: Member Concierge's prompt
+         # on Haiku 4.5, the small closed model, and on gpt-oss-120b, a small
+         # open one from Fireworks. No rule serves either.
+         {'ai_config_version_key': 'concierge-haiku',
+          'ai_model_config_key': _HAIKU,
+          'ai_config_version_name': 'Member Concierge on Haiku',
+          'description': 'Member Concierge\'s fuller prompt on Claude Haiku 4.5, the small '
+                         'closed model set against gpt-oss-120b. Serves no one until it is '
+                         'targeted.',
+          'model': {'modelName': _HAIKU_ID,
+                    'parameters': {'maxTokens': 900, 'temperature': 0.6}},
+          'messages': _SWAG_CONCIERGE_MESSAGES},
+         {'ai_config_version_key': 'fireworks-gpt-oss-concierge',
+          'ai_model_config_key': _GPT_OSS,
+          'ai_config_version_name': 'Member Concierge on Fireworks gpt-oss',
+          'description': 'Member Concierge\'s fuller prompt on gpt-oss-120b, a small open model '
+                         'served by Fireworks. Serves no one until it is targeted.',
+          # 1600, as for Kimi: gpt-oss reasons before it answers, and that
+          # counts against maxTokens.
+          'model': {'modelName': _GPT_OSS_ID,
+                    'parameters': {'maxTokens': 1600, 'temperature': 0.6}},
+          'messages': _SWAG_CONCIERGE_MESSAGES},
          # Standard's prompt on an open model from Fireworks, to compare with
          # Nova 2 Lite on cost and judge scores. No rule serves it, so it
          # only runs where it is targeted or rolled out to.
@@ -2283,6 +2362,35 @@ AI_CONFIGS = [
           'ai_config_version_name': 'Claude Opus 5.5',
           'description': 'The upgrade, released with a guarded rollout.',
           'model': {'modelName': _OPUS_ID,
+                    'parameters': {'maxTokens': 1000}},
+          'messages': _PERSONAL_STYLIST_MESSAGES},
+         # The same prompt on DeepSeek V4 Pro, an open model from Fireworks,
+         # to compare with Sonnet 4.6 in CI_EVALS. Not in the guarded
+         # rollout, and no rule serves it.
+         {'ai_config_version_key': 'fireworks-deepseek-v4-pro',
+          'ai_model_config_key': _DEEPSEEK_PRO,
+          'ai_config_version_name': 'DeepSeek V4 Pro on Fireworks',
+          'description': 'The same prompt on DeepSeek V4 Pro, an open model served by '
+                         'Fireworks. Serves no one until it is targeted.',
+          'model': {'modelName': _DEEPSEEK_PRO_ID,
+                    'parameters': {'maxTokens': 1000}},
+          'messages': _PERSONAL_STYLIST_MESSAGES},
+         # The small tier: the same prompt on Haiku 4.5 and on DeepSeek V4
+         # Flash, DeepSeek's small model. No rule serves either.
+         {'ai_config_version_key': 'claude-haiku-4-5',
+          'ai_model_config_key': _HAIKU,
+          'ai_config_version_name': 'Claude Haiku 4.5',
+          'description': 'The same prompt on Claude Haiku 4.5, the small closed model set '
+                         'against DeepSeek V4 Flash. Serves no one until it is targeted.',
+          'model': {'modelName': _HAIKU_ID,
+                    'parameters': {'maxTokens': 1000}},
+          'messages': _PERSONAL_STYLIST_MESSAGES},
+         {'ai_config_version_key': 'fireworks-deepseek-v4-flash',
+          'ai_model_config_key': _DEEPSEEK_FLASH,
+          'ai_config_version_name': 'DeepSeek V4 Flash on Fireworks',
+          'description': 'The same prompt on DeepSeek V4 Flash, a small open model served by '
+                         'Fireworks. Serves no one until it is targeted.',
+          'model': {'modelName': _DEEPSEEK_FLASH_ID,
                     'parameters': {'maxTokens': 1000}},
           'messages': _PERSONAL_STYLIST_MESSAGES}],
      'judges': [{'judgeConfigKey': 'togglewear-accuracy-judge', 'samplingRate': 1.0},
@@ -2786,6 +2894,13 @@ PLAYGROUNDS = [
 # tool-use judge, each with its threshold and, as ground_truth, the context
 # filled in from the row's variables for its {{ground_truth_context}}. A
 # config can have more than one entry, each with a dataset of its own.
+# The Swag Assistant's variations for the open-vs-closed comparison (see
+# _KIMI), evaluated with the ones targeting serves on both its datasets:
+# Standard's open pair, and Member Concierge's frontier and small pairs less
+# member-concierge itself, which targeting serves.
+_OPEN_MODEL_SWAG_VARIATIONS = ['fireworks-glm-flash', 'fireworks-kimi-concierge',
+                               'concierge-haiku', 'fireworks-gpt-oss-concierge']
+
 CI_EVALS = [
     # The store has it answer by filling in DECISION_SCHEMA
     # (pages/api/order-review/index.ts), so CI asks for the same. LangChain
@@ -2818,14 +2933,19 @@ CI_EVALS = [
      'statements': 'case-note-quality'},
     # Both of the guarded rollout's models. The scorer checks what the page
     # acts on, the size and the pairing; the judges score the note.
+    # And the open-vs-closed comparison's (see _KIMI): DeepSeek V4 Pro set
+    # against Sonnet 4.6, and DeepSeek V4 Flash against Haiku 4.5.
     {'config': 'personal-stylist',
      'dataset': 'personal_stylist.jsonl',
-     'scorers': ['stylist-reply-usable']},
+     'scorers': ['stylist-reply-usable'],
+     'also': ['fireworks-deepseek-v4-pro', 'claude-haiku-4-5', 'fireworks-deepseek-v4-flash']},
     # Both variations shoppers get. In the store it calls its tools; here it
     # is handed what they returned, as in its playground.
+    # And the open-vs-closed comparison's (_OPEN_MODEL_SWAG_VARIATIONS).
     {'config': 'swag-assistant',
      'dataset': 'swag_assistant.jsonl',
-     'user_message': _SWAG_USER},
+     'user_message': _SWAG_USER,
+     'also': _OPEN_MODEL_SWAG_VARIATIONS},
     # The same variations calling their tools, as in the store: swag_tools.py's
     # stand-ins answer from the store's real tools, as the row's shopper. The
     # tool-use judge grades the calls against the row's expected_tools, and
@@ -2833,6 +2953,7 @@ CI_EVALS = [
     {'config': 'swag-assistant',
      'dataset': 'swag_assistant_tools.jsonl',
      'tools': 'swag-assistant',
+     'also': _OPEN_MODEL_SWAG_VARIATIONS,
      'judges': [{'judgeConfigKey': 'togglewear-ci-tool-use-judge', 'threshold': 0.8,
                  'ground_truth': 'Expected tool calls (an empty list means no tool is needed): '
                                  '{{expected_tools}}'}]},
