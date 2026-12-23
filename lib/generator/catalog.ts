@@ -19,6 +19,7 @@ export type GeneratorId =
   | "stylistShadowTraffic"
   | "swagAssistantTraffic"
   | "smartSearchTraffic"
+  | "cartRecoveryTraffic"
   | "announcementOffer"
   | "upsellPicks"
   | "expressCheckout"
@@ -209,6 +210,21 @@ export const GENERATORS: GeneratorInfo[] = [
     does: "Shoppers search the store, about sixty searches a minute, and Smart Search picks for each on whatever model targeting serves: Llama 4 Maverick, or Claude Sonnet 4.6 once the adaptive trigger has switched. Each sends a real search's tokens, duration and success or failure, and shoppers open and add its picks; now and then one fails, never more than one in five minutes.",
     purpose: "Fills Smart Search's Monitoring tab with ordinary traffic, a baseline to set beside the outage demo.",
     before: "Nothing. It never sends more than one Smart Search Failed in five minutes, so it cannot set off the adaptive trigger by itself.",
+    stops: "After 30 minutes, or when stopped.",
+  },
+  // The one experiment on an AI Config, and the one experiment generator
+  // that keeps going rather than sending a batch: its results are made at
+  // build time, and this adds to them while the room watches.
+  {
+    id: "cartRecoveryTraffic",
+    group: "Experiments",
+    flag: "AI",
+    flagKey: "cart-recovery-agent",
+    name: "Cart Recovery Offer",
+    kind: "AI Config experiment",
+    does: "Shoppers come back to carts they left, about two a second, and each gets the Cart Recovery arm targeting gives them: a reminder alone, a free sticker pack, 10% off, or the agent's own pick with its reason. Each sends the line's tokens, duration and judge score, and some go on to check out and order.",
+    purpose: "Adds new results to the experiment live, so Agent's Choice pulls ahead on revenue, matching 10% off on orders while giving the discount only to large carts.",
+    before: "The experiment is running. DemoBuilder starts it.",
     stops: "After 30 minutes, or when stopped.",
   },
   {

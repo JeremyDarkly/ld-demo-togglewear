@@ -319,12 +319,15 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Complete Your Look Picks | 09 | 3,000 shoppers, about 30 seconds |
 | | Express Checkout | 10 | 3,000 shoppers through the funnel, about 30 seconds |
 | | Referral Offer | 11 | 3,000 signed-in shoppers, about 30 seconds |
+| | Cart Recovery Offer | AI | About two returning shoppers a second, each in the Cart Recovery arm targeting gives them, sending the line's tokens, duration and accuracy score, a trace with the offer (and for Agent's Choice, its reason), and checkout and orders valued as the cart charges them. Adds to the build-time results live. Stops after 30 minutes |
 | Triggers | Card Testing Protection | 13 | A bot tries stolen cards until the flag turns on |
 | | Recommendation Engine | 14 | Recommendations time out until the trigger switches to Best Sellers |
 
 The guarded-release generators wait for you to start the rollout in LaunchDarkly, then send traffic until it finishes or rolls back.
 
 The steady-traffic generators need nothing set up. They send what a real chat or search sends: tokens, duration, success or error, and for the Swag Assistant its tool calls, judge scores, the odd thumb, and Add to Cart with Swag Assistant Suggestion Added, valued at what the cart charges that shopper. For Smart Search, shoppers also open and add its picks, sending Smart Search Pick Clicked, and Smart Search Pick Added with Add to Cart, valued the same way, from the panel or from the product page a pick led to.
+
+**Cart Recovery Offer** is the one experiment generator that keeps going rather than sending a batch, so new results arrive while you watch. Its odds and token counts are `results_generator.py`'s, so live traffic agrees with what DemoBuilder made at build time: Reminder Only brings back 18% of shoppers, Free Sticker Pack 23%, 10% Off 28%, and Agent's Choice 28%, while giving 10% off only to carts of about $100 or more. Order totals come from real carts through the checkout's own arithmetic, with the arm's code and tax, so Agent's Choice wins on revenue. The reasoning is in `lib/generator/cartRecovery.ts`.
 
 Every generator but one sends made-up events and calls no model, which keeps a demo free and its outcome certain. **Personal Stylist shadow traffic** is the exception. A shadow test only runs when the store really calls the config, so this generator posts to the store's own `/api/personal-stylist`. Each request runs the served model and its judges, and a shadow test on the config adds the shadow variation's call and its judges, all billed by Bedrock and counted as AI runs. Each request is for a new guest shopper, so the note cache never answers and the shadow test samples at its configured rate. It stays under the route's AI rate limit, and it stops early if the store can't be reached, the config is off, or five notes fail in a row.
 

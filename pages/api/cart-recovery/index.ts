@@ -9,8 +9,8 @@ import { langChainModel, usageOf } from "@/lib/langchainModel";
 import { resolveLines, type CartLine } from "@/lib/cart";
 import {
   CART_RECOVERY_KEY,
-  OFFERS,
   OFFER_LINES,
+  offersOf,
   reasonFor,
   type CartRecoveryReply,
   type Offer,
@@ -92,12 +92,6 @@ function isLines(value: unknown): value is CartLine[] {
         line.quantity > 0,
     )
   );
-}
-
-function offersOf(custom: Record<string, unknown> | undefined): Offer[] {
-  const offers = Array.isArray(custom?.offers) ? custom.offers : [];
-  const known = offers.filter((o): o is Offer => OFFERS.includes(o as Offer));
-  return known.length ? known : ["none"];
 }
 
 // The trace's record of an offer and, for Agent's Choice, why: on the

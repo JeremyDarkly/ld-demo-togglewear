@@ -25,6 +25,15 @@ export const OFFER_LINES: Record<Offer, string> = {
   comeback: `Take ${Math.round(COMEBACK_DISCOUNT * 100)}% off with code ${COMEBACK_CODE}`,
 };
 
+// The offers a variation allows: its custom "offers" parameter, keeping only
+// those the store knows, or none at all if it names none. Shared by the route
+// and the Cmd+K generator, so both read a variation the same way.
+export function offersOf(custom: Record<string, unknown> | undefined): Offer[] {
+  const offers = Array.isArray(custom?.offers) ? custom.offers : [];
+  const known = offers.filter((o): o is Offer => OFFERS.includes(o as Offer));
+  return known.length ? known : ["none"];
+}
+
 export type CartRecoveryRequest = { lines: CartLine[] };
 
 // What the agent was told about the shopper and the cart, and so all a
