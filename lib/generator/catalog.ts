@@ -17,6 +17,8 @@ export type GeneratorId =
   | "swagPromptV2"
   | "swagPromptV2Regression"
   | "stylistShadowTraffic"
+  | "swagAssistantTraffic"
+  | "smartSearchTraffic"
   | "announcementOffer"
   | "upsellPicks"
   | "expressCheckout"
@@ -24,7 +26,12 @@ export type GeneratorId =
   | "cardTesting"
   | "recommendationsOutage";
 
-export type GeneratorGroup = "Guarded releases" | "Shadow tests" | "Experiments" | "Triggers";
+export type GeneratorGroup =
+  | "Guarded releases"
+  | "Shadow tests"
+  | "Steady traffic"
+  | "Experiments"
+  | "Triggers";
 
 export type GeneratorInfo = {
   id: GeneratorId;
@@ -176,6 +183,34 @@ export const GENERATORS: GeneratorInfo[] = [
     before: "Add a shadow test to the Personal Stylist in LaunchDarkly, or start this first to build a baseline. Each note is a real Bedrock call, plus one for each judge and each shadow.",
     stops: "After 30 minutes, or when stopped.",
   },
+  // Not a story but an ordinary afternoon in the store, for the two AI
+  // Configs whose Monitoring tabs only a presenter's own clicks fill
+  // otherwise. Made-up events, as for the guarded releases, on whichever
+  // variation targeting serves each shopper.
+  {
+    id: "swagAssistantTraffic",
+    group: "Steady traffic",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant traffic",
+    kind: "AI Config monitoring",
+    does: "Shoppers chat with the Swag Assistant, about forty chats a minute, on whatever targeting serves them: Standard for most, Member Concierge for Gold and Platinum members. Each sends what a real reply does: tokens, duration, tool calls, judge scores, the odd thumb, and sometimes the shopper adding what it recommended.",
+    purpose: "Fills the Swag Assistant's Monitoring tab with ordinary traffic, so its variations can be compared live without chatting for half an hour first.",
+    before: "Nothing. It pauses by itself while a guarded rollout runs on the Swag Assistant, which has generators of its own.",
+    stops: "After 30 minutes, or when stopped.",
+  },
+  {
+    id: "smartSearchTraffic",
+    group: "Steady traffic",
+    flag: "AI",
+    flagKey: "smart-search",
+    name: "Smart Search traffic",
+    kind: "AI Config monitoring",
+    does: "Shoppers search the store, about sixty searches a minute, and Smart Search picks for each on whatever model targeting serves: Llama 4 Maverick, or Claude Sonnet 4.6 once the adaptive trigger has switched. Each sends a real search's tokens, duration and success or failure; now and then one fails, never more than one in five minutes.",
+    purpose: "Fills Smart Search's Monitoring tab with ordinary traffic, a baseline to set beside the outage demo.",
+    before: "Nothing. It never sends more than one Smart Search Failed in five minutes, so it cannot set off the adaptive trigger by itself.",
+    stops: "After 30 minutes, or when stopped.",
+  },
   {
     id: "announcementOffer",
     group: "Experiments",
@@ -253,6 +288,7 @@ export const GENERATORS: GeneratorInfo[] = [
 export const GENERATOR_GROUPS: GeneratorGroup[] = [
   "Guarded releases",
   "Shadow tests",
+  "Steady traffic",
   "Experiments",
   "Triggers",
 ];

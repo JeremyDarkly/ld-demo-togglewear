@@ -313,6 +313,8 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Swag Assistant prompt v2 (succeeds) | AI | A prompt change on the same model: v2's replies score a little higher on relevance and shoppers add what it recommends more often, and the rollout reaches 100% |
 | | Swag Assistant prompt v2 (rolls back) | AI | After four minutes v2 asks questions back instead of recommending; relevance and Swag Assistant Suggestion Added fall, and LaunchDarkly rolls it back |
 | Shadow tests | Personal Stylist shadow traffic | AI | Real notes from the store's own Personal Stylist route, about ten a minute for new guest shoppers, so a shadow test on the config has requests to run on. Stops after 30 minutes |
+| Steady traffic | Swag Assistant traffic | AI | About forty chats a minute on whatever targeting serves, Standard for most and Member Concierge for Gold and Platinum, so the Monitoring tab fills without chatting by hand. Pauses during a guarded rollout on the config. Stops after 30 minutes |
+| | Smart Search traffic | AI | About sixty searches a minute on whatever model targeting serves, with now and then a failure, never more than one in five minutes so it cannot set off the adaptive trigger. Stops after 30 minutes |
 | Experiments | Announcement Banner Offer | 08 | 3,000 guests, about 30 seconds |
 | | Complete Your Look Picks | 09 | 3,000 shoppers, about 30 seconds |
 | | Express Checkout | 10 | 3,000 shoppers through the funnel, about 30 seconds |
@@ -321,6 +323,8 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Recommendation Engine | 14 | Recommendations time out until the trigger switches to Best Sellers |
 
 The guarded-release generators wait for you to start the rollout in LaunchDarkly, then send traffic until it finishes or rolls back.
+
+The steady-traffic generators need nothing set up. They send what a real chat or search sends: tokens, duration, success or error, and for the Swag Assistant its tool calls, judge scores, the odd thumb, and Add to Cart with Swag Assistant Suggestion Added, valued at what the cart charges that shopper. Smart Search's pick events aren't sent yet; they arrive with the events themselves.
 
 Every generator but one sends made-up events and calls no model, which keeps a demo free and its outcome certain. **Personal Stylist shadow traffic** is the exception. A shadow test only runs when the store really calls the config, so this generator posts to the store's own `/api/personal-stylist`. Each request runs the served model and its judges, and a shadow test on the config adds the shadow variation's call and its judges, all billed by Bedrock and counted as AI runs. Each request is for a new guest shopper, so the note cache never answers and the shadow test samples at its configured rate. It stays under the route's AI rate limit, and it stops early if the store can't be reached, the config is off, or five notes fail in a row.
 
