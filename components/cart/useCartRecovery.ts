@@ -10,14 +10,18 @@ import {
   type CartRecoveryRequest,
 } from "@/lib/cartRecovery";
 
+// What the bar shows: the line with its offer and, for Agent's Choice, why
+// the agent picked that offer.
+type Shown = { text: string; reason?: string };
+
 // Every page draws its own announcement bar, so the line is kept here by
 // shopper and cart: moving to another page shows the same line at once
 // instead of asking again and fading it back in.
-const lines = new Map<string, string | null>();
+const lines = new Map<string, Shown | null>();
 
 export type CartRecovery =
   | { status: "loading" }
-  | { status: "ready"; text: string }
+  | ({ status: "ready" } & Shown)
   | { status: "none" };
 
 // The Cart Recovery agent's line for the bar (pages/api/cart-recovery),
@@ -54,7 +58,10 @@ export function useCartRecovery(active: boolean): CartRecovery {
         });
         if (!res.ok) throw new Error(`Cart recovery answered ${res.status}`);
         const { recovery } = (await res.json()) as CartRecoveryReply;
-        lines.set(cacheKey, recovery ? recoveryText(recovery) : null);
+        lines.set(
+          cacheKey,
+          recovery ? { text: recoveryText(recovery), reason: recovery.reason?.text } : null,
+        );
       } catch (err) {
         LDObserve.recordError(err as Error, "Cart recovery request failed");
         lines.set(cacheKey, null);
@@ -75,6 +82,6 @@ export function useCartRecovery(active: boolean): CartRecovery {
 
 function fromCache(cacheKey: string): CartRecovery {
   if (!lines.has(cacheKey)) return { status: "loading" };
-  const text = lines.get(cacheKey);
-  return text ? { status: "ready", text } : { status: "none" };
+  const shown = lines.get(cacheKey);
+  return shown?.text ? { status: "ready", ...shown } : { status: "none" };
 }

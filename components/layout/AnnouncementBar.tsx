@@ -102,6 +102,10 @@ export default function AnnouncementBar({
       : recovery.status === "ready"
         ? recovery.text
         : RECOVERY_WAITING;
+  // Agent's Choice says why it picked the offer, so the arm reads as a
+  // decision on the cart rather than a random one. The other arms have none.
+  const reason =
+    shown === "cartAbandon" && recovery.status === "ready" ? recovery.reason : undefined;
 
   // The colour eases from one bar to the next, and the message is keyed on
   // its text so a new one remounts and fades in over it.
@@ -110,7 +114,7 @@ export default function AnnouncementBar({
       className={`flex w-full items-center justify-center px-6 py-[10px] transition-colors duration-500 ease-out motion-reduce:transition-none ${surface}`}
       data-persona={shown}
     >
-      <BannerMessage key={message} message={message} />
+      <BannerMessage key={message} message={message} reason={reason} />
     </div>
   );
 }
@@ -124,7 +128,7 @@ let lastShown: string | null = null;
 // Fades only when the bar really changed — the cart emptying, someone signing
 // in, the agent's line arriving — which is the moment a demo wants the
 // audience to notice.
-function BannerMessage({ message }: { message: string }) {
+function BannerMessage({ message, reason }: { message: string; reason?: string }) {
   const [changed] = useState(() => lastShown !== null && lastShown !== message);
   useEffect(() => {
     lastShown = message;
@@ -139,6 +143,11 @@ function BannerMessage({ message }: { message: string }) {
       }`}
     >
       {message}
+      {reason && (
+        <span className="ml-3 hidden opacity-70 md:inline" data-testid="cart-recovery-reason">
+          · Agent&apos;s Choice: {reason}
+        </span>
+      )}
     </p>
   );
 }
