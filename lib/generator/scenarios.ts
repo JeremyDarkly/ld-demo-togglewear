@@ -1,6 +1,10 @@
 import type { LDClient, LDContext } from "@launchdarkly/node-server-sdk";
 import { LDObserve } from "@launchdarkly/observability-node";
 import { inspectConfig, makeRunTrackData } from "@launchdarkly/ai-node";
+import { ROOT_CONTEXT, context as otelContext, trace } from "@opentelemetry/api";
+import { randomUUID } from "crypto";
+import { CART_RECOVERY_KEY, offersOf, type Offer } from "@/lib/cartRecovery";
+import { cartVisit, type CartVisit } from "@/lib/generator/cartRecovery";
 import { getAiClient } from "@/lib/aiServer";
 import { DEMO_KEY_HEADER } from "@/lib/apiGuard";
 import { rolloutRunning } from "@/lib/ldServer";
@@ -23,6 +27,7 @@ import { SteadyRun, takeFailureSlot, type SteadyOutcome } from "@/lib/generator/
 import {
   botContext,
   guestContext,
+  returningCartContext,
   shopperContext,
 } from "@/lib/generator/contexts";
 
@@ -875,10 +880,14 @@ function steadyTraffic(options: {
   name: string;
   noun: string;
   intervalMs: number;
+  // Whether to pause while a rollout runs on the config. The flag data
+  // cannot tell a guarded rollout from an experiment's split, which is a
+  // rollout too, so a generator that feeds an experiment says no.
+  pauseForRollouts?: boolean;
   // One shopper's chat or search, and what became of it.
   once: (client: LDClient) => Promise<SteadyOutcome>;
 }): Scenario {
-  const { configKey, name, noun, intervalMs, once } = options;
+  const { configKey, name, noun, intervalMs, once, pauseForRollouts = true } = options;
   return async (run) => {
     const { client, signal } = run;
     const aiClient = await getAiClient();
@@ -889,7 +898,7 @@ function steadyTraffic(options: {
 
     run.update({ state: "running", detail: `Shoppers using the ${name}.` });
     while (Date.now() < deadline) {
-      if (rolloutRunning(configKey)) {
+      if (pauseForRollouts && rolloutRunning(configKey)) {
         run.update(steady.pause());
         await sleep(2000, signal);
         continue;
@@ -1119,6 +1128,131 @@ const smartSearchTraffic = steadyTraffic({
       trackSmartSearchPicks(client, ctx, model, shown, variant);
     }
     return { variation: meta.variationKey };
+  },
+});
+
+// ------------------------------------------ Cart Recovery Offer, AI Config
+//
+// The experiment's results come from DemoBuilder at build time
+// (results_generator.py); this makes more of them while the room watches.
+// Each shopper is back at a cart they left, a real evaluation of the Cart
+// Recovery config puts them in the arm targeting gives them, and the visit
+// sends what a real one does: the line's run (duration, success, tokens, the
+// accuracy judge's score) on the variation's track data, a trace of the line
+// with its offer and, for Agent's Choice, the reason, and then checkout and
+// the order with its total. No model is called. The numbers, and why, are in
+// lib/generator/cartRecovery.ts.
+//
+// About two shoppers a second, so a few hundred reach each arm in ten
+// minutes. Unlike the other steady generators it never pauses for a
+// rollout on the config: the experiment's own split is one.
+const CART_RECOVERY_INTERVAL_MS = 500;
+
+// The route's trace (pages/api/cart-recovery): its cartRecovery.line span
+// with the cart, the shopper and the offer, and inside it the agent's run,
+// whose answer is the reply, so a trace of a made-up line reads like a real
+// one. The run starts back by the line's duration, so the trace shows how
+// long it took.
+function traceCartRecovery(
+  span: ObserveSpan,
+  attributes: Attributes,
+  offers: Offer[],
+  visit: CartVisit,
+  model: string,
+) {
+  const { recovery, facts } = visit;
+  span.setAttributes({
+    ...attributes,
+    "cart.lines": visit.lines.length,
+    "cart.items": facts.items,
+    "cart.subtotal_usd": facts.subtotalUsd,
+    "shopper.past_orders": facts.pastOrders,
+    "shopper.tier": facts.tier,
+    "cart_recovery.offer": recovery.offer,
+    "cart_recovery.offers_allowed": offers.join(","),
+    "cart_recovery.agent_choice": offers.length > 1,
+    ...(recovery.reason && {
+      "cart_recovery.reason": recovery.reason.text,
+      "cart_recovery.reason_source": recovery.reason.source,
+    }),
+  });
+  const now = Date.now();
+  const run = trace.getTracer("togglewear-ai").startSpan(
+    "invoke_agent Cart Recovery",
+    {
+      startTime: now - visit.durationMs,
+      attributes: {
+        "gen_ai.conversation.id": `cart-recovery-${randomUUID()}`,
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "Cart Recovery",
+        "gen_ai.provider.name": "aws.bedrock",
+        "gen_ai.request.model": model,
+        "gen_ai.usage.input_tokens": visit.tokens.input,
+        "gen_ai.usage.output_tokens": visit.tokens.output,
+        "gen_ai.output.messages": JSON.stringify([
+          { role: "assistant", parts: [{ type: "text", content: JSON.stringify(recovery) }] },
+        ]),
+      },
+    },
+    trace.setSpan(otelContext.active(), span),
+  );
+  run.addEvent("gen_ai.evaluation.result", {
+    "gen_ai.evaluation.name": "accuracy",
+    "gen_ai.evaluation.score.value": visit.accuracy,
+  });
+  run.end(now);
+}
+
+const cartRecoveryTraffic = steadyTraffic({
+  configKey: CART_RECOVERY_KEY,
+  name: "Cart Recovery agent",
+  noun: "Carts",
+  intervalMs: CART_RECOVERY_INTERVAL_MS,
+  pauseForRollouts: false,
+  once: async (client) => {
+    const items = randint(1, 4);
+    const ctx = returningCartContext(items, randint(0, 8));
+    let outcome: SteadyOutcome = "off";
+    // From the root context, so each cart is a trace of its own rather than
+    // one more span under the Start request that began the generator.
+    await otelContext.with(ROOT_CONTEXT, () => LDObserve.runWithHeaders("cartRecovery.line", {}, async (span) => {
+      const { enabled, config, meta } = await inspectConfig(CART_RECOVERY_KEY, ctx);
+      if (!enabled || !config || !meta?.variationKey) {
+        span.setAttribute("ai.config.enabled", false);
+        outcome = await notServed(client, CART_RECOVERY_KEY, ctx);
+        return;
+      }
+      const trackData = makeRunTrackData({ configKey: CART_RECOVERY_KEY, config, meta });
+      const send = (key: string, value: number, data: object = trackData) =>
+        client.track(key, ctx, data, value);
+      const offers = offersOf(config.model?.custom);
+      const visit = cartVisit(offers, items, ctx.orderCount as number);
+
+      send("$ld:ai:duration:total", visit.durationMs);
+      send("$ld:ai:generation:success", 1);
+      send("$ld:ai:tokens:total", visit.tokens.input + visit.tokens.output);
+      send("$ld:ai:tokens:input", visit.tokens.input);
+      send("$ld:ai:tokens:output", visit.tokens.output);
+      send(ACCURACY_METRIC_KEY, visit.accuracy, { ...trackData, judgeConfigKey: ACCURACY_JUDGE_KEY });
+      traceCartRecovery(
+        span,
+        {
+          "ai.config.key": CART_RECOVERY_KEY,
+          "ai.config.variation": meta.variationKey,
+          "ai.model": config.model?.name ?? "",
+        },
+        offers,
+        visit,
+        config.model?.name ?? "",
+      );
+
+      // The storefront's own events, with the order's total as checkout
+      // sends it.
+      if (visit.checkout) client.track(CHECKOUT_STARTED_KEY, ctx);
+      if (visit.order !== null) client.track(ORDER_PLACED_KEY, ctx, undefined, visit.order);
+      outcome = { variation: meta.variationKey };
+    }));
+    return outcome;
   },
 });
 
@@ -1586,6 +1720,7 @@ export const SCENARIOS = {
   stylistShadowTraffic,
   swagAssistantTraffic,
   smartSearchTraffic,
+  cartRecoveryTraffic,
   announcementOffer,
   upsellPicks,
   expressCheckout,

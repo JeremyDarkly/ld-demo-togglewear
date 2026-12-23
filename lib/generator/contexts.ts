@@ -77,3 +77,26 @@ export function botContext(): LDContext {
     anonymous: true,
   };
 }
+
+// A signed-in shopper back at a cart they left, the only kind the Cart
+// Recovery agent writes for, as results_generator.py's
+// generate_returning_cart_context makes one: returningCart is what the
+// experiment's rule matches, and members are left out because flag 08 gives
+// them their member message instead of the reminder. orderCount is the
+// shopper's history, which contextFor sends and the agent reads.
+export function returningCartContext(items: number, orderCount: number): LDSingleKindContext {
+  return {
+    kind: "user",
+    key: `shopper-${randomUUID()}`,
+    role: weighted([
+      ["shopper", 95],
+      ["beta", 5],
+    ]),
+    tier: "none",
+    orderCount,
+    returningCart: true,
+    cartItemCount: items,
+    device: weighted(DEVICES),
+    location: pick(LOCATIONS),
+  };
+}
