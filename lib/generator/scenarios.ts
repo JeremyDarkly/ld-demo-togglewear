@@ -19,6 +19,7 @@ import { variantFor, type LoyaltyTier } from "@/lib/shopper";
 import { SMART_SEARCH_FAILED_KEY, SMART_SEARCH_KEY } from "@/lib/smartSearch";
 import { TOOL_CALL_ERROR_KEY } from "@/lib/toolCallErrors";
 import type { GeneratorStatus } from "@/lib/generator/catalog";
+import { SteadyRun, takeFailureSlot, type SteadyOutcome } from "@/lib/generator/steady";
 import {
   botContext,
   guestContext,
@@ -869,16 +870,13 @@ function swagPromptV2(failing: boolean): Scenario {
 // own generator decides what that rollout sees.
 const STEADY_LIMIT_MS = 30 * 60_000;
 
-type SteadyTally = { sent: number; byVariation: Map<string, number> };
-
 function steadyTraffic(options: {
   configKey: string;
   name: string;
   noun: string;
   intervalMs: number;
-  // One shopper's chat or search. Resolves with the key of the variation
-  // that served it, or null when the config is off for them.
-  once: (client: LDClient) => Promise<string | null>;
+  // One shopper's chat or search, and what became of it.
+  once: (client: LDClient) => Promise<SteadyOutcome>;
 }): Scenario {
   const { configKey, name, noun, intervalMs, once } = options;
   return async (run) => {
@@ -887,48 +885,34 @@ function steadyTraffic(options: {
     if (!aiClient) return "The LaunchDarkly AI client could not start.";
 
     const deadline = Date.now() + STEADY_LIMIT_MS;
-    const tally: SteadyTally = { sent: 0, byVariation: new Map() };
-    let off = 0;
-    const said = () =>
-      [...tally.byVariation]
-        .sort((a, b) => b[1] - a[1])
-        .map(([variation, count]) => `${count.toLocaleString()} on ${variation}`)
-        .join(", ");
+    const steady = new SteadyRun(name, noun);
 
     run.update({ state: "running", detail: `Shoppers using the ${name}.` });
     while (Date.now() < deadline) {
       if (rolloutRunning(configKey)) {
-        run.update({
-          state: "waiting",
-          detail: `Paused while a guarded rollout runs on the ${name}. Its own generator sends its traffic.`,
-        });
+        run.update(steady.pause());
         await sleep(2000, signal);
         continue;
       }
 
-      const variation = await once(client);
-      if (variation === null) {
-        off += 1;
-        if (off >= 20) return `The ${name} is switched off, so there is nothing to monitor. ${said()}`;
-      } else {
-        off = 0;
-        tally.sent += 1;
-        tally.byVariation.set(variation, (tally.byVariation.get(variation) ?? 0) + 1);
-      }
-      // The count on every one, so a stop by hand leaves it right; the
-      // breakdown every ten, which is often enough to read.
-      if (tally.sent % 10 === 0 || variation === null) {
-        run.update({ state: "running", sent: tally.sent, detail: `${noun}: ${said() || "none yet"}.` });
-        flush(client);
-      } else {
-        run.update({ sent: tally.sent });
-      }
+      const { patch, stop } = steady.record(await once(client));
+      run.update(patch);
+      if (stop) return stop;
+      if (patch.detail) flush(client);
       await sleep(uniform(0.5, 1.5) * intervalMs, signal);
     }
 
-    run.update({ sent: tally.sent });
-    return `Stopped after 30 minutes. ${noun}: ${said()}.`;
+    run.update({ sent: steady.sent });
+    return `Stopped after 30 minutes. ${noun}: ${steady.said()}.`;
   };
+}
+
+// Why a shopper was not served: the config switched off, or not evaluated
+// at all, against targeting that gives this one shopper the disabled
+// variation while others are served.
+async function notServed(client: LDClient, configKey: string, ctx: LDContext): Promise<SteadyOutcome> {
+  const { reason } = await client.variationDetail(configKey, ctx, null);
+  return reason.kind === "OFF" || reason.kind === "ERROR" ? "off" : "excluded";
 }
 
 // A made-up shopper's pricing, from the tier shopperContext gave them, as
@@ -968,7 +952,7 @@ const swagAssistantTraffic = steadyTraffic({
   once: async (client) => {
     const ctx = shopperContext();
     const { enabled, config, meta } = await inspectConfig(SWAG_ASSISTANT_KEY, ctx);
-    if (!enabled || !config || !meta?.variationKey) return null;
+    if (!enabled || !config || !meta?.variationKey) return notServed(client, SWAG_ASSISTANT_KEY, ctx);
     const trackData = makeRunTrackData({ configKey: SWAG_ASSISTANT_KEY, config, meta });
     const variant = variantOf(ctx);
     sendSwagReply(client, ctx, trackData, {
@@ -982,7 +966,7 @@ const swagAssistantTraffic = steadyTraffic({
       variant,
       ...SWAG_REPLIES[meta.variationKey],
     });
-    return meta.variationKey;
+    return { variation: meta.variationKey };
   },
 });
 
@@ -1101,8 +1085,6 @@ function weightedPick<T>(options: readonly (readonly [T, number])[]): T {
   return options[options.length - 1][0];
 }
 
-let lastSmartSearchFailure = 0;
-
 const smartSearchTraffic = steadyTraffic({
   configKey: SMART_SEARCH_KEY,
   name: "Smart Search",
@@ -1111,7 +1093,7 @@ const smartSearchTraffic = steadyTraffic({
   once: async (client) => {
     const ctx = shopperContext();
     const { enabled, config, meta } = await inspectConfig(SMART_SEARCH_KEY, ctx);
-    if (!enabled || !config || !meta?.variationKey) return null;
+    if (!enabled || !config || !meta?.variationKey) return notServed(client, SMART_SEARCH_KEY, ctx);
     const trackData = makeRunTrackData({ configKey: SMART_SEARCH_KEY, config, meta });
     const send = (key: string, value: number) => client.track(key, ctx, trackData, value);
     const profile = SMART_SEARCH_PROFILES[meta.variationKey] ?? SMART_SEARCH_PROFILES["llama-4-maverick"];
@@ -1124,12 +1106,10 @@ const smartSearchTraffic = steadyTraffic({
     send("$ld:ai:tokens:input", input);
     send("$ld:ai:tokens:output", output);
 
-    const now = Date.now();
-    if (Math.random() < profile.errorRate && now - lastSmartSearchFailure > SMART_SEARCH_FAILURE_GAP_MS) {
-      lastSmartSearchFailure = now;
+    if (Math.random() < profile.errorRate && takeFailureSlot(SMART_SEARCH_FAILED_KEY, SMART_SEARCH_FAILURE_GAP_MS)) {
       send("$ld:ai:generation:error", 1);
       client.track(SMART_SEARCH_FAILED_KEY, ctx, { model: config.model?.name ?? "" }, 1);
-      return meta.variationKey;
+      return { variation: meta.variationKey };
     }
     send("$ld:ai:generation:success", 1);
 
@@ -1138,7 +1118,7 @@ const smartSearchTraffic = steadyTraffic({
       const model = servedByFor(meta.variationKey, config.model?.name ?? "").model;
       trackSmartSearchPicks(client, ctx, model, shown, variant);
     }
-    return meta.variationKey;
+    return { variation: meta.variationKey };
   },
 });
 
