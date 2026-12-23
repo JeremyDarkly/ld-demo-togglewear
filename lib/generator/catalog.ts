@@ -14,7 +14,11 @@ export type GeneratorId =
   | "stylistRegression"
   | "swagConciergePro"
   | "swagSupportLookup"
+  | "swagPromptV2"
+  | "swagPromptV2Regression"
   | "stylistShadowTraffic"
+  | "swagAssistantTraffic"
+  | "smartSearchTraffic"
   | "announcementOffer"
   | "upsellPicks"
   | "expressCheckout"
@@ -22,7 +26,12 @@ export type GeneratorId =
   | "cardTesting"
   | "recommendationsOutage";
 
-export type GeneratorGroup = "Guarded releases" | "Shadow tests" | "Experiments" | "Triggers";
+export type GeneratorGroup =
+  | "Guarded releases"
+  | "Shadow tests"
+  | "Steady traffic"
+  | "Experiments"
+  | "Triggers";
 
 export type GeneratorInfo = {
   id: GeneratorId;
@@ -128,6 +137,36 @@ export const GENERATORS: GeneratorInfo[] = [
     before: "Point the Swag Assistant's default rule at Standard via AgentCore, then start a guarded rollout to Support Lookup with AgentCore Guardrail Blocked among its metrics and automatic rollback. The generator waits for it.",
     stops: "When LaunchDarkly rolls the config back.",
   },
+  // The one prompt change among the demo's guarded rollouts, every other
+  // being a model swap: the Swag Assistant from Standard to Standard (prompt
+  // v2), on the same model. One story told two ways, as for the Personal
+  // Stylist.
+  {
+    id: "swagPromptV2",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant prompt v2",
+    kind: "AI Config guarded release",
+    outcome: "succeeds",
+    does: "Shoppers chat with Standard or Standard (prompt v2), the same model with a new prompt. v2's replies score a little higher on relevance, and shoppers add what it recommends more often, at the same speed, cost and error rate.",
+    purpose: "Shows a prompt change, not a model swap, released with a guarded rollout on the judges and on shoppers adding what the chat recommended, walking all the way to 100%.",
+    before: "Set the Swag Assistant's default rule to Standard, then start a guarded rollout to Standard (prompt v2) on it with the three AI Judge metrics, AI Completion Errors and Swag Assistant Suggestion Added. The generator waits for it.",
+    stops: "When the rollout reaches 100%.",
+  },
+  {
+    id: "swagPromptV2Regression",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant prompt v2",
+    kind: "AI Config guarded release",
+    outcome: "rollsBack",
+    does: "The same chats, but after four minutes prompt v2 starts asking questions back instead of recommending. Its relevance score falls and shoppers stop adding recommendations, while accuracy, speed, cost and errors stay normal.",
+    purpose: "Shows LaunchDarkly rolling back a prompt change that made answers worse for the business, which errors, latency and cost would never catch.",
+    before: "Set the Swag Assistant's default rule to Standard, then start a guarded rollout to Standard (prompt v2) on it with the three AI Judge metrics, AI Completion Errors and Swag Assistant Suggestion Added, and automatic rollback. The generator waits for it.",
+    stops: "When LaunchDarkly rolls the config back.",
+  },
   // Unlike every other generator, this one is not made-up events: it asks
   // the store's own Personal Stylist route for real notes, so the model, the
   // judges and any shadow test on the config really run, and cost what they
@@ -142,6 +181,34 @@ export const GENERATORS: GeneratorInfo[] = [
     does: "Asks the store's Personal Stylist for real notes, about ten a minute, each for a new shopper and a random product. Every note is a real model call and is judged, and a shadow test on the config runs on them.",
     purpose: "Gives a shadow test real requests to run on, so its Monitoring tab compares the candidate with the live model when no one is shopping.",
     before: "Add a shadow test to the Personal Stylist in LaunchDarkly, or start this first to build a baseline. Each note is a real Bedrock call, plus one for each judge and each shadow.",
+    stops: "After 30 minutes, or when stopped.",
+  },
+  // Not a story but an ordinary afternoon in the store, for the two AI
+  // Configs whose Monitoring tabs only a presenter's own clicks fill
+  // otherwise. Made-up events, as for the guarded releases, on whichever
+  // variation targeting serves each shopper.
+  {
+    id: "swagAssistantTraffic",
+    group: "Steady traffic",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant traffic",
+    kind: "AI Config monitoring",
+    does: "Shoppers chat with the Swag Assistant, about forty chats a minute, on whatever targeting serves them: Standard for most, Member Concierge for Gold and Platinum members. Each sends what a real reply does: tokens, duration, tool calls, judge scores, the odd thumb, and sometimes the shopper adding what it recommended.",
+    purpose: "Fills the Swag Assistant's Monitoring tab with ordinary traffic, so its variations can be compared live without chatting for half an hour first.",
+    before: "Nothing. It pauses by itself while a guarded rollout runs on the Swag Assistant, which has generators of its own.",
+    stops: "After 30 minutes, or when stopped.",
+  },
+  {
+    id: "smartSearchTraffic",
+    group: "Steady traffic",
+    flag: "AI",
+    flagKey: "smart-search",
+    name: "Smart Search traffic",
+    kind: "AI Config monitoring",
+    does: "Shoppers search the store, about sixty searches a minute, and Smart Search picks for each on whatever model targeting serves: Llama 4 Maverick, or Claude Sonnet 4.6 once the adaptive trigger has switched. Each sends a real search's tokens, duration and success or failure, and shoppers open and add its picks; now and then one fails, never more than one in five minutes.",
+    purpose: "Fills Smart Search's Monitoring tab with ordinary traffic, a baseline to set beside the outage demo.",
+    before: "Nothing. It never sends more than one Smart Search Failed in five minutes, so it cannot set off the adaptive trigger by itself.",
     stops: "After 30 minutes, or when stopped.",
   },
   {
@@ -221,6 +288,7 @@ export const GENERATORS: GeneratorInfo[] = [
 export const GENERATOR_GROUPS: GeneratorGroup[] = [
   "Guarded releases",
   "Shadow tests",
+  "Steady traffic",
   "Experiments",
   "Triggers",
 ];

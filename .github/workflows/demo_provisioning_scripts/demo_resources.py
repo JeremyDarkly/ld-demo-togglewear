@@ -241,6 +241,45 @@ METRICS = [
      'success_criteria': 'LowerThanBaseline',
      'unit_aggregation_type': 'sum',
      'tags': ['adaptive-trigger', 'ai-config', 'smart-search', 'togglewear']},
+    # ---- Smart Search: business outcome ----
+    #
+    # What smart-search-failed cannot say: whether the picks were any good.
+    # The search panel sends them (lib/events.ts): a shopper opening a pick,
+    # and adding one, from Add under it or from the product page it led to.
+    # Clicked and Added are conversions; Pick Revenue reads Added's value,
+    # what the cart charges for the product, as Order Revenue reads Order
+    # Placed's. Together they answer whether Llama 4 Maverick picks as well
+    # as Claude Sonnet 4.6 for less, on an experiment or guarded rollout on
+    # the smart-search AI Config.
+    {'metric_key': 'smart-search-pick-clicked',
+     'metric_name': 'Smart Search Pick Clicked',
+     'event_key': 'smart-search-pick-clicked',
+     'metric_description': 'Opened one of the products under "Picks for your search".',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'togglewear']},
+    {'metric_key': 'smart-search-pick-added',
+     'metric_name': 'Smart Search Pick Added',
+     'event_key': 'smart-search-pick-added',
+     'metric_description': 'Added a Smart Search pick to the cart, from the search panel or from '
+                           'the product page the pick led to.',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'togglewear']},
+    {'metric_key': 'smart-search-pick-revenue',
+     'metric_name': 'Smart Search Pick Revenue',
+     'event_key': 'smart-search-pick-added',
+     'metric_description': 'What the Smart Search picks sold, in US dollars at the price the '
+                           'shopper pays, discounts applied, before tax.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'revenue', 'togglewear']},
 
     # ---- The Order Review's judges ----
     #
@@ -623,6 +662,48 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'togglewear']},
+    # Order Review's business outcome, which Decision Policy, a quality score,
+    # is not: what each decision stopped, in dollars. Sent by
+    # pages/api/order-review/index.ts once the graph has decided, on the
+    # Order Decision agent's run, with the order total (discounts and tax
+    # included, as Order Revenue's) as the value (revenueOutcomes in
+    # lib/orderReview.ts). Held is revenue waiting on a reviewer, Declined is
+    # revenue the store turned away, and False Decline is the part of that
+    # the risk rules would have approved, the rules being the answer
+    # decision-matches-points checks the model against: a proxy for good
+    # customers lost. Summed per shopper, so each reads as dollars stopped
+    # per shopper. The scripted fallback is the rules, so it sends none.
+    {'metric_key': 'order-review-revenue-held',
+     'metric_name': 'Order Review Revenue Held',
+     'event_key': 'order-review-revenue-held',
+     'metric_description': 'The total of orders Order Review held for a human reviewer, in US dollars.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
+    {'metric_key': 'order-review-revenue-declined',
+     'metric_name': 'Order Review Revenue Declined',
+     'event_key': 'order-review-revenue-declined',
+     'metric_description': 'The total of orders Order Review declined, in US dollars.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
+    {'metric_key': 'order-review-false-decline',
+     'metric_name': 'Order Review False Decline',
+     'event_key': 'order-review-false-decline',
+     'metric_description': 'The total of orders Order Review declined that the store\'s risk rules '
+                           'would have approved, in US dollars: sales likely lost to good customers.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
     # Sent by pages/api/order-review/index.ts on every Order Review decision, on
     # the Order Decision agent's run: 1 when it gave no usable decision (a model
     # failed, its answer did not parse, or Jev could not answer), so the review
@@ -1367,13 +1448,18 @@ EXPERIMENTS = [
     # On an AI Config rather than a flag: the Cart Recovery agent's four
     # offers, on its returningCart rule (rule 0). Revenue decides it, since
     # 10% off can win the most orders and still bring in less. Orders, the
-    # Accuracy judge's score and tokens, as the cost of each line, are there
-    # to say why. The control is the first variation, Reminder Only.
+    # Accuracy judge's score and tokens are there to say why. AI Cost is
+    # LaunchDarkly's own metric (ld_autogen__ai-cost, $ld:ai:cost:total):
+    # each line's tokens priced from its model config, in US dollars, summed
+    # per shopper. Order Revenue over AI Cost is each arm's revenue per AI
+    # dollar. LaunchDarkly creates that metric once a project's first AI
+    # events arrive, so a new project may not have it yet when this runs
+    # (run_experiment in DemoBuilder.py). The control is the first variation, Reminder Only.
     {'requires': 'ai_config_created',
      'toggle_flag': None,
      'metrics': [['order-revenue', False], ['order-placed', False],
                  ['ai-judge-accuracy', False],
-                 ['ai-total-tokens', False]],
+                 ['ai-total-tokens', False], ['ld_autogen__ai-cost', False]],
      'experiment': {'exp_key': 'cart-recovery-offer',
                     'exp_name': '(Bayesian) AI Config Experiment: Cart Recovery Offer',
                     'exp_env': 'production',
@@ -1473,6 +1559,21 @@ _SWAG_CONCIERGE_MESSAGES = [{'role': 'system', 'content': (
       "member price and mention any perk that applies. Write plain text with no "
       "markdown, headings or bullet points, and separate paragraphs with a blank "
       "line.\n\n"
+    + _SWAG_ASSISTANT_GROUNDING)}]
+
+# Standard's prompt v2, the target of the Swag Assistant's guarded rollout.
+# Standard's length, format and grounding, with a different way of
+# recommending: one pick, with its price and reason, instead of up to two
+# for the shopper to choose between.
+_SWAG_STANDARD_V2_MESSAGES = [{'role': 'system', 'content': (
+    _SWAG_ASSISTANT_OPENING
+    + "Keep every answer to one to three short sentences. When the shopper is looking for "
+      "something, lead with the one product that fits best, by name and with its price, and "
+      "say in a few words why it fits what they asked for. Name a second product only when it "
+      "is a real alternative, at a different price, fit or style, and say who it suits. If "
+      "the request is too vague to pick for, ask one short question about what matters most "
+      "to them rather than guessing. Write plain text with no markdown, headings or bullet "
+      "points.\n\n"
     + _SWAG_ASSISTANT_GROUNDING)}]
 
 # The Personal Stylist's prompt: how to write a note, then the facts it is
@@ -2280,7 +2381,12 @@ AI_CONFIGS = [
                                'variations (Standard via AgentCore, its strict twin, Concierge '
                                'Pro and Support Lookup) call their tools through an AgentCore '
                                'Gateway with Bedrock Guardrails; see AgentCore guardrails in '
-                               'the README.',
+                               'the README. Standard (prompt v2) is Standard\'s next prompt on the '
+                               'same model, released with a guarded rollout on the default rule: '
+                               'start one from Standard to it with AI Judge Accuracy, Relevance '
+                               'and Coherence, AI Completion Errors and Swag Assistant Suggestion '
+                               'Added as metrics and automatic rollback on, then start a Swag '
+                               'Assistant prompt v2 generator in the Cmd+K panel.',
                 'tags': ['ai-config', 'swag-assistant', 'togglewear']},
      'variations': [
          {'ai_config_version_key': 'standard',
@@ -2297,6 +2403,25 @@ AI_CONFIGS = [
               + "Keep every answer to one to three short sentences, and recommend at most two "
                 "products. Write plain text with no markdown, headings or bullet points.\n\n"
               + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Standard's next prompt, on the same model with the same limit, so
+         # the guarded rollout below compares the prompts and nothing else.
+         # The change a merchandiser would ask for after reading transcripts:
+         # Standard names up to two products and leaves the choice to the
+         # shopper, so v2 leads with one pick, its price and why it fits,
+         # offers an alternative only when it is a real one, and asks one
+         # question rather than guessing when it has nothing to pick from.
+         # Whether shoppers add more of what it recommends is
+         # swag-assistant-suggestion-added's to say, not the judges'.
+         {'ai_config_version_key': 'standard-v2',
+          'ai_model_config_key': _NOVA,
+          'ai_config_version_name': 'Standard (prompt v2)',
+          'description': 'Standard\'s next prompt on the same Amazon Nova 2 Lite: one '
+                         'recommendation first, with its price and why it fits, then at most '
+                         'one alternative. Released from Standard with a guarded rollout. '
+                         'Serves no one until then.',
+          'model': {'modelName': _NOVA_ID,
+                    'parameters': {'maxTokens': 300}},
+          'messages': _SWAG_STANDARD_V2_MESSAGES},
          {'ai_config_version_key': 'member-concierge',
           'ai_model_config_key': _SONNET,
           'ai_config_version_name': 'Member Concierge',
@@ -2485,7 +2610,32 @@ AI_CONFIGS = [
      'rules': [['member-concierge',
                 [{'contextKind': 'user', 'attribute': 'segmentMatch', 'op': 'segmentMatch',
                   'negate': False, 'values': ['gold-members', 'platinum-members']}]]],
-     'fallthrough': 'standard'},
+     'fallthrough': 'standard',
+     # A prompt change rather than a model swap, on the default rule, so it
+     # reaches the shoppers Standard serves and leaves members on Member
+     # Concierge. Gated on all three judges the config runs, errors, and
+     # whether shoppers add what the chat recommended, which no judge can
+     # score. The stages are the Personal Stylist's, ten minutes in all.
+     #
+     # Not started by the build: the default rule is also where the AgentCore
+     # demo's rollouts run (README, "AgentCore guardrails"), and LaunchDarkly
+     # allows one at a time, so this one stays defined until a user starts
+     # it, with these metrics, and runs a Swag Assistant prompt v2 generator
+     # in the Cmd+K panel (lib/generator/scenarios.ts). Defining it here
+     # still has ci_eval.py evaluate standard-v2 offline before it serves
+     # anyone, since a guarded rollout's target counts as served.
+     'guarded_rollout': {'control': 'standard',
+                         'target': 'standard-v2',
+                         'start_at_build': False,
+                         'metrics': ['ai-judge-accuracy',
+                                     'ai-judge-relevance',
+                                     'ai-judge-coherence',
+                                     'ai-completion-errors',
+                                     'swag-assistant-suggestion-added'],
+                         'stages': [{'allocation': 5000, 'durationMillis': 150000},
+                                    {'allocation': 10000, 'durationMillis': 150000},
+                                    {'allocation': 25000, 'durationMillis': 150000},
+                                    {'allocation': 50000, 'durationMillis': 150000}]}},
 
     # ---- The Personal Stylist ----
     #

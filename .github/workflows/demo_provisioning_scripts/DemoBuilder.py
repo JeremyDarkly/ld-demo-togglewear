@@ -349,8 +349,11 @@ class DemoBuilder:
             judges = len(spec.get("judges", []))
             print(f"  AI Config created: {spec['config']['config_name']}"
                   + (f" ({judges} judge{'s' if judges > 1 else ''} on each variation)" if judges else ""))
-            if spec.get("guarded_rollout"):
-                self.start_ai_config_guarded_rollout(key, env, spec["guarded_rollout"])
+            # A rollout marked start_at_build False is defined for a user to
+            # start live, from the UI, with the metrics it lists.
+            rollout = spec.get("guarded_rollout")
+            if rollout and rollout.get("start_at_build", True):
+                self.start_ai_config_guarded_rollout(key, env, rollout)
             # Last, once the config is on: the trigger switches the default
             # rule, which has to exist and be serving for that to mean anything.
             if spec.get("adaptive_trigger"):
@@ -547,7 +550,17 @@ class DemoBuilder:
         print(f"  {exp['exp_name']}")
         if spec["toggle_flag"]:
             self.ldproject.toggle_flag(*spec["toggle_flag"])
-        metrics = [self.ldproject.exp_metric(key, is_group) for key, is_group in spec["metrics"]]
+        # LaunchDarkly makes its ld_autogen__ metrics (AI Cost among them) only
+        # once the project has received its first AI events, which a new
+        # project may not have yet. The experiment is made without one that
+        # is missing rather than not at all, and says which to add later.
+        wanted = []
+        for key, is_group in spec["metrics"]:
+            if key.startswith("ld_autogen__") and not self.ldproject.metric_exists(key):
+                print(f"    {key} does not exist yet; add it to the experiment once AI events arrive")
+                continue
+            wanted.append((key, is_group))
+        metrics = [self.ldproject.exp_metric(key, is_group) for key, is_group in wanted]
         self.ldproject.create_experiment(metrics=metrics, **exp)
         if spec["start_iteration"]:
             self.ldproject.start_exp_iteration(exp["exp_key"], exp["exp_env"])

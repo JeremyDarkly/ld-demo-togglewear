@@ -70,6 +70,7 @@ import {
   type OrderReviewAgentKey,
   type OrderReviewEvent,
   type OrderReviewRequest,
+  revenueOutcomes,
   underReview,
 } from "@/lib/orderReview";
 import { orderReviewTools } from "@/lib/orderReviewTools";
@@ -347,7 +348,9 @@ export async function runGraph(
   context: LDContext,
   order: OrderReviewRequest,
   send: (event: OrderReviewEvent) => void,
-  answer: (assessment: FraudAssessment) => void,
+  // False when the shopper already has an answer, the scripted one after a
+  // timeout, so this assessment was not the one checkout acted on.
+  answer: (assessment: FraudAssessment) => boolean | void,
   span: Span,
   report: (err: unknown) => void,
 ): Promise<boolean> {
@@ -613,7 +616,22 @@ export async function runGraph(
       summary:
         decision === verdict.decision ? verdict.summary : assessOrder(underReview(order)).summary,
     };
-    answer(assessment);
+    const accepted = answer(assessment) !== false;
+    // The money the decision stopped, held or declined, and a decline the
+    // rules would have approved, on the decision's own run so each carries
+    // the variation that made it. The rules' answer is the one
+    // decision-matches-points checks the model against. Only for the
+    // answer the shopper got: a decision that lands after the scripted
+    // review has answered stopped nothing.
+    const rulesDecision = decisionFor(score);
+    const outcomes = accepted ? revenueOutcomes(decision, rulesDecision, order.total) : [];
+    for (const outcome of outcomes) {
+      track(
+        outcome.key,
+        { ...(nodeRuns.get(decider.key)?.trackData ?? graphTrackData), orderRef: order.ref, decision, rulesDecision },
+        outcome.value,
+      );
+    }
     span.setAttribute("orderReview.decision", decision);
     span.setAttribute("orderReview.score", score);
 
@@ -679,9 +697,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   // One result per order, whichever answers first.
   let answered = false;
   const answer = (assessment: FraudAssessment, scripted?: true) => {
-    if (answered) return;
+    if (answered) return false;
     answered = true;
     send({ type: "result", assessment, ...(scripted && { scripted }) });
+    return true;
   };
   const scripted = () => {
     answer(assessOrder(underReview(order)), true);
