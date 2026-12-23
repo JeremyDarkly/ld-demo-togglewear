@@ -14,6 +14,8 @@ export type GeneratorId =
   | "stylistRegression"
   | "swagConciergePro"
   | "swagSupportLookup"
+  | "swagPromptV2"
+  | "swagPromptV2Regression"
   | "stylistShadowTraffic"
   | "announcementOffer"
   | "upsellPicks"
@@ -126,6 +128,36 @@ export const GENERATORS: GeneratorInfo[] = [
     does: "Shoppers chat with Standard via AgentCore or Support Lookup. After two minutes Support Lookup starts looking up other customers' orders, and AgentCore blocks most of what comes back, on that variation alone.",
     purpose: "Shows AgentCore's guardrail blocks becoming a rollout metric: AgentCore stops each leak, LaunchDarkly rolls back the change causing them.",
     before: "Point the Swag Assistant's default rule at Standard via AgentCore, then start a guarded rollout to Support Lookup with AgentCore Guardrail Blocked among its metrics and automatic rollback. The generator waits for it.",
+    stops: "When LaunchDarkly rolls the config back.",
+  },
+  // The one prompt change among the demo's guarded rollouts, every other
+  // being a model swap: the Swag Assistant from Standard to Standard (prompt
+  // v2), on the same model. One story told two ways, as for the Personal
+  // Stylist.
+  {
+    id: "swagPromptV2",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant prompt v2",
+    kind: "AI Config guarded release",
+    outcome: "succeeds",
+    does: "Shoppers chat with Standard or Standard (prompt v2), the same model with a new prompt. v2's replies score a little higher on relevance, and shoppers add what it recommends more often, at the same speed, cost and error rate.",
+    purpose: "Shows a prompt change, not a model swap, released with a guarded rollout on the judges and on shoppers adding what the chat recommended, walking all the way to 100%.",
+    before: "Set the Swag Assistant's default rule to Standard, then start a guarded rollout to Standard (prompt v2) on it with the three AI Judge metrics, AI Completion Errors and Swag Assistant Suggestion Added. The generator waits for it.",
+    stops: "When the rollout reaches 100%.",
+  },
+  {
+    id: "swagPromptV2Regression",
+    group: "Guarded releases",
+    flag: "AI",
+    flagKey: "swag-assistant",
+    name: "Swag Assistant prompt v2",
+    kind: "AI Config guarded release",
+    outcome: "rollsBack",
+    does: "The same chats, but after four minutes prompt v2 starts asking questions back instead of recommending. Its relevance score falls and shoppers stop adding recommendations, while accuracy, speed, cost and errors stay normal.",
+    purpose: "Shows LaunchDarkly rolling back a prompt change that made answers worse for the business, which errors, latency and cost would never catch.",
+    before: "Set the Swag Assistant's default rule to Standard, then start a guarded rollout to Standard (prompt v2) on it with the three AI Judge metrics, AI Completion Errors and Swag Assistant Suggestion Added, and automatic rollback. The generator waits for it.",
     stops: "When LaunchDarkly rolls the config back.",
   },
   // Unlike every other generator, this one is not made-up events: it asks
