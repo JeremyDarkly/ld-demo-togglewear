@@ -11,8 +11,11 @@ import {
   CART_RECOVERY_KEY,
   OFFERS,
   OFFER_LINES,
+  reasonFor,
   type CartRecoveryReply,
   type Offer,
+  type Recovery,
+  type RecoveryFacts,
 } from "@/lib/cartRecovery";
 import { guard, LIMITS } from "@/lib/apiGuard";
 import { contextFromRequest } from "@/lib/ldServer";
@@ -34,6 +37,12 @@ import { TIER_LABELS, isGuest, shopperById } from "@/lib/shopper";
 // so an arm cannot drift into another arm's strategy. The offer's wording,
 // with its code, is the store's (lib/cartRecovery.ts), so the agent cannot
 // promise a discount the cart does not give.
+//
+// Where the variation leaves the offer to the agent (Agent's Choice), the
+// schema also asks why it picked the one it did. The reason is checked
+// against the figures in the input (reasonFor, lib/cartRecovery.ts), shown
+// beside the bar, and set on the trace with the facts it rests on, so the
+// arm reads as a decision rather than a coin toss. Only the line is judged.
 
 // Long enough for one sentence about a cart. A longer answer is a model
 // ignoring its instructions, and the bar falls back to its own line.
@@ -57,11 +66,11 @@ function makesAnOffer(message: string) {
 const MAX_LINES = 500;
 
 const globalStore = globalThis as typeof globalThis & {
-  cartRecoveryLines?: Map<string, { message: string; offer: Offer }>;
+  cartRecoveryLines?: Map<string, Recovery>;
 };
 const kept = (globalStore.cartRecoveryLines ??= new Map());
 
-function remember(key: string, line: { message: string; offer: Offer }) {
+function remember(key: string, line: Recovery) {
   kept.set(key, line);
   if (kept.size > MAX_LINES) {
     const oldest = kept.keys().next().value;
@@ -91,7 +100,19 @@ function offersOf(custom: Record<string, unknown> | undefined): Offer[] {
   return known.length ? known : ["none"];
 }
 
-type Written = { message: string; offer: Offer };
+// The trace's record of an offer and, for Agent's Choice, why: on the
+// request's span, cached or not, so a trace explains the bar it drew.
+function offerAttributes(recovery: Recovery, offers: Offer[]) {
+  return {
+    "cart_recovery.offer": recovery.offer,
+    "cart_recovery.offers_allowed": offers.join(","),
+    "cart_recovery.agent_choice": offers.length > 1,
+    ...(recovery.reason && {
+      "cart_recovery.reason": recovery.reason.text,
+      "cart_recovery.reason_source": recovery.reason.source,
+    }),
+  };
+}
 
 // Next refuses a bigger body with 413 before the handler runs.
 export const config = { api: { bodyParser: { sizeLimit: "16kb" } } };
@@ -138,11 +159,23 @@ async function handler(
     const variationKey = inspected.meta?.variationKey ?? "";
     const modelName = inspected.config.model.name;
     const offers = offersOf(inspected.config.model.custom);
+    const choosing = offers.length > 1;
+    const subtotal = lines.reduce((sum, l) => sum + l.product.priceUsd * l.quantity, 0);
+    const facts: RecoveryFacts = {
+      subtotalUsd: subtotal,
+      items: lines.reduce((sum, l) => sum + l.quantity, 0),
+      pastOrders: person.orderCount,
+      tier: TIER_LABELS[person.tier],
+    };
     const attributes = {
       "ai.config.key": CART_RECOVERY_KEY,
       "ai.config.variation": variationKey,
       "ai.model": modelName,
       "cart.lines": lines.length,
+      "cart.items": facts.items,
+      "cart.subtotal_usd": facts.subtotalUsd,
+      "shopper.past_orders": facts.pastOrders,
+      "shopper.tier": facts.tier,
     };
     span.setAttributes(attributes);
 
@@ -151,11 +184,11 @@ async function handler(
     const known = kept.get(cacheKey);
     if (known) {
       span.setAttribute("ai.line.cached", true);
+      span.setAttributes(offerAttributes(known, offers));
       res.status(200).json({ recovery: known });
       return;
     }
 
-    const subtotal = lines.reduce((sum, l) => sum + l.product.priceUsd * l.quantity, 0);
     const cart = lines.map((l) => ({
       product: l.product.name,
       size: l.size,
@@ -163,9 +196,9 @@ async function handler(
       priceUsd: l.product.priceUsd,
     }));
     const input = [
-      `Shopper: ${person.name.split(" ")[0]}, loyalty tier ${TIER_LABELS[person.tier]}, ` +
-        `${person.orderCount} past orders`,
-      `Cart subtotal: $${subtotal} USD`,
+      `Shopper: ${person.name.split(" ")[0]}, loyalty tier ${facts.tier}, ` +
+        `${facts.pastOrders} past orders`,
+      `Cart subtotal: $${facts.subtotalUsd} USD`,
       `Cart, as JSON: ${JSON.stringify(cart)}`,
       `Offers you may attach: ${offers.join(", ")}`,
     ].join("\n");
@@ -178,8 +211,19 @@ async function handler(
           description: "One sentence for the bar, without any offer, code or price.",
         },
         offer: { type: "string", enum: offers },
+        // Asked only of a variation that chooses. The other arms' offer is
+        // fixed, and their schema is as it was.
+        ...(choosing && {
+          reason: {
+            type: "string",
+            description:
+              "For the store, not the shopper: why this offer suits this cart and shopper, in " +
+              "at most 60 characters, such as \"large cart, so the saving is worth having\". Cite " +
+              "only the cart subtotal, item count, past orders or tier you were given.",
+          },
+        }),
       },
-      required: ["message", "offer"],
+      required: choosing ? ["message", "offer", "reason"] : ["message", "offer"],
     };
 
     const agentRun = startAgentRun(
@@ -194,11 +238,11 @@ async function handler(
     // a generation error, as the legacy tracker's success: false was. It runs
     // only on the variation inspected above, whose offers the input, the
     // schema and the check list.
-    let written: Written | undefined;
+    let written: Recovery | undefined;
     const handler = storeHandlers(async (config, _input, _tools, vars = {}) => {
       const instructions = parseTemplate(config.instructions ?? "", vars);
       const llm = await langChainModel(config);
-      let parsed: { message?: unknown; offer?: unknown } | undefined;
+      let parsed: { message?: unknown; offer?: unknown; reason?: unknown } | undefined;
       const raw = await agentRun.modelCall(config.model.name, [input], async () => {
         const result = await llm
           .withStructuredOutput(schema, { name: "write_reminder", includeRaw: true })
@@ -225,7 +269,11 @@ async function handler(
           usageOf(raw),
         );
       }
-      written = { message, offer };
+      // A missing or ungrounded reason doesn't cost the shopper their line:
+      // the facts the agent chose from stand in for it.
+      written = choosing
+        ? { message, offer, reason: reasonFor(parsed?.reason, facts) }
+        : { message, offer };
       return { output: JSON.stringify(written), usage: usageOf(raw) };
     }, inspected.meta);
 
@@ -247,7 +295,8 @@ async function handler(
     }
     if (!written) throw new Error("The cart recovery handler returned without a line");
 
-    const recovery = { message: written.message, offer: written.offer };
+    const recovery = written;
+    span.setAttributes(offerAttributes(recovery, offers));
     const output = JSON.stringify(recovery);
     agentRun.finish(output, true);
     remember(cacheKey, recovery);

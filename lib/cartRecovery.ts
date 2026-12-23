@@ -3,6 +3,7 @@ import {
   COMEBACK_CODE,
   COMEBACK_DISCOUNT,
   STICKERS_CODE,
+  WELCOME_CODE,
 } from "@/lib/products";
 
 // The Cart Recovery AI Config's key. The announcement bar asks
@@ -26,15 +27,82 @@ export const OFFER_LINES: Record<Offer, string> = {
 
 export type CartRecoveryRequest = { lines: CartLine[] };
 
+// What the agent was told about the shopper and the cart, and so all a
+// reason may rest on. The route builds the agent's input from these same
+// figures, so a reason checked against them is one about what it saw.
+export type RecoveryFacts = {
+  subtotalUsd: number;
+  items: number;
+  pastOrders: number;
+  tier: string;
+};
+
+// Why an Agent's Choice variation picked its offer, for the presenter: the
+// agent's own words when they hold up (reasonFor), or else the facts it chose
+// from. Only a variation with more than one offer to choose from has one;
+// the other arms' offer is fixed, so there is no choice to explain.
+//
+// source says which: "agent" is the model's reason, "facts" is the store's
+// summary of the input standing in for a reason that was missing or cited a
+// figure the agent was never given.
+export type RecoveryReason = { text: string; source: "agent" | "facts" };
+
+export type Recovery = { message: string; offer: Offer; reason?: RecoveryReason };
+
 // A null line means the config is off, LaunchDarkly is unreachable or the
 // agent failed, and the bar shows its own reminder instead.
 export type CartRecoveryReply = {
-  recovery: { message: string; offer: Offer } | null;
+  recovery: Recovery | null;
 };
+
+// A reason is one short clause read beside the bar, not a paragraph.
+export const MAX_REASON_LENGTH = 90;
+
+// The figures a reason may quote: the input's, plus the $100 and 10% the
+// Agent's Choice instructions and the comeback offer name themselves.
+function citableNumbers(facts: RecoveryFacts) {
+  const allowed = new Set([
+    facts.subtotalUsd,
+    Math.round(facts.subtotalUsd),
+    Math.floor(facts.subtotalUsd),
+    facts.items,
+    facts.pastOrders,
+    100,
+    Math.round(COMEBACK_DISCOUNT * 100),
+  ]);
+  return allowed;
+}
+
+// The facts the agent chose from, as a reason when it gave none it could
+// stand behind: "$64 cart of 2 items, 3 past orders, Silver tier".
+export function factsReason(facts: RecoveryFacts) {
+  const items = `${facts.items} item${facts.items === 1 ? "" : "s"}`;
+  const orders = `${facts.pastOrders} past order${facts.pastOrders === 1 ? "" : "s"}`;
+  // TIER_LABELS calls the lowest tier "No tier", which needs no suffix.
+  const tier = /tier/i.test(facts.tier) ? facts.tier.toLowerCase() : `${facts.tier} tier`;
+  return `$${facts.subtotalUsd} cart of ${items}, ${orders}, ${tier}`;
+}
+
+// The agent's reason, if it is one short line whose every figure is one it
+// was given; otherwise the facts it chose from. A reason that quotes a
+// cart total or an order count the input never held is an invented
+// history, and is not shown as the agent's.
+export function reasonFor(raw: unknown, facts: RecoveryFacts): RecoveryReason {
+  const text = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+  const fallback = { text: factsReason(facts), source: "facts" as const };
+  if (!text || text.length > MAX_REASON_LENGTH) return fallback;
+  if ([STICKERS_CODE, COMEBACK_CODE, WELCOME_CODE].some((code) => text.includes(code))) {
+    return fallback;
+  }
+  const allowed = citableNumbers(facts);
+  const numbers = text.replace(/(\d),(\d{3})/g, "$1$2").match(/\d+(?:\.\d+)?/g) ?? [];
+  if (numbers.some((n) => !allowed.has(Number(n)))) return fallback;
+  return { text, source: "agent" };
+}
 
 // The agent sometimes ends its line without a full stop, which would run it
 // straight into the offer.
-export function recoveryText({ message, offer }: { message: string; offer: Offer }) {
+export function recoveryText({ message, offer }: Pick<Recovery, "message" | "offer">) {
   const line = message.trim();
   const offerLine = OFFER_LINES[offer];
   if (!offerLine) return line;
