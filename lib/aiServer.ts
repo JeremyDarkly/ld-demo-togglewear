@@ -28,7 +28,6 @@ import "@langchain/fireworks";
 // And for LangChain's OpenAI model, which a variation on an Azure AI Foundry
 // model config runs on (lib/langchainModel.ts).
 import "@langchain/openai";
-import { AI_COST_KEY, costCents } from "@/lib/aiCost";
 import { askJevJudge, JEV_STANDS_FOR, jevJudgeFor, jevQuestionsFor, jevStandIn, sendJevJudge } from "@/lib/jevJudge";
 import type { ToolFunctions } from "@/lib/langchainModel";
 import { getServerClient } from "@/lib/ldServer";
@@ -135,17 +134,13 @@ export function storeHandlers(run: HandlerFn, inspected?: Inspected | null): Pro
       if (expected !== served) throw new ConfigChanged(expected, served);
     }
     try {
-      const result = await run(config, input, toolHandlers, vars, history);
-      trackCost(vars?.ldContext as LDContext, trackData, config.model, result?.usage);
-      return result;
+      return await run(config, input, toolHandlers, vars, history);
     } catch (err) {
       if (err instanceof ContentFiltered) {
         trackContentFiltered(vars?.ldContext as LDContext, trackData);
       }
       if (err instanceof UnusableAnswer && err.usage) {
         trackTokens(vars?.ldContext as LDContext, trackData, err.usage);
-        // An unusable answer was still paid for.
-        trackCost(vars?.ldContext as LDContext, trackData, config.model, err.usage);
       }
       throw err;
     }
@@ -160,25 +155,6 @@ function trackTokens(context: LDContext, trackData: TrackData, usage: TokenUsage
     if (usage.output > 0) getClient().track("$ld:ai:tokens:output", context, trackData, usage.output);
   } catch (err) {
     console.warn("$ld:ai:tokens could not be sent:", err);
-  }
-}
-
-// ai-cost-cents, what the call cost in US cents from its tokens and its
-// model's price (lib/aiCost.ts), on the run's track data so it lands on the
-// variation that spent it. A model with no price sends nothing, and a failed
-// send is only logged.
-function trackCost(
-  context: LDContext,
-  trackData: TrackData,
-  model: Parameters<typeof costCents>[0],
-  usage: Parameters<typeof costCents>[1],
-) {
-  const cents = costCents(model, usage);
-  if (cents === null) return;
-  try {
-    getClient().track(AI_COST_KEY, context, { ...trackData, modelName: model?.name }, cents);
-  } catch (err) {
-    console.warn(`${AI_COST_KEY} could not be sent:`, err);
   }
 }
 

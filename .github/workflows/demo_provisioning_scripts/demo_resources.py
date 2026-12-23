@@ -790,25 +790,6 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'togglewear']},
-    # Tokens in dollars, which AI Total Tokens is not: a Haiku token and an
-    # Opus token count the same there. Sent by lib/aiServer.ts with every
-    # model call the store makes through its own handler, priced from the
-    # model's LaunchDarkly model config price (MODEL_PRICES in
-    # lib/aiCost.ts). In cents because a call costs a fraction of one.
-    # Summed per shopper and counting shoppers with none as 0, so its mean is
-    # AI spend per shopper over the same shoppers Order Revenue averages, and
-    # Order Revenue divided by it is revenue per AI cent.
-    {'metric_key': 'ai-cost-cents',
-     'metric_name': 'AI Cost',
-     'event_key': 'ai-cost-cents',
-     'metric_description': 'What the AI Config\'s model calls cost, in US cents, from their tokens '
-                           'and the model\'s price.',
-     'numeric': True,
-     'unit': 'cents',
-     'success_criteria': 'LowerThanBaseline',
-     'unit_aggregation_type': 'sum',
-     'randomization_units': ['user'],
-     'tags': ['ai-config', 'cost', 'togglewear']},
 ]
 
 # Metric groups — funnels, passed to LDPlatform.create_metric_group(**spec)
@@ -1467,14 +1448,18 @@ EXPERIMENTS = [
     # On an AI Config rather than a flag: the Cart Recovery agent's four
     # offers, on its returningCart rule (rule 0). Revenue decides it, since
     # 10% off can win the most orders and still bring in less. Orders, the
-    # Accuracy judge's score and tokens are there to say why, and AI Cost is
-    # what each line cost in cents, so Order Revenue over AI Cost is each
-    # arm's revenue per AI cent. The control is the first variation, Reminder Only.
+    # Accuracy judge's score and tokens are there to say why. AI Cost is
+    # LaunchDarkly's own metric (ld_autogen__ai-cost, $ld:ai:cost:total):
+    # each line's tokens priced from its model config, in US dollars, summed
+    # per shopper. Order Revenue over AI Cost is each arm's revenue per AI
+    # dollar. LaunchDarkly creates that metric once a project's first AI
+    # events arrive, so a new project may not have it yet when this runs
+    # (run_experiment in DemoBuilder.py). The control is the first variation, Reminder Only.
     {'requires': 'ai_config_created',
      'toggle_flag': None,
      'metrics': [['order-revenue', False], ['order-placed', False],
                  ['ai-judge-accuracy', False],
-                 ['ai-total-tokens', False], ['ai-cost-cents', False]],
+                 ['ai-total-tokens', False], ['ld_autogen__ai-cost', False]],
      'experiment': {'exp_key': 'cart-recovery-offer',
                     'exp_name': '(Bayesian) AI Config Experiment: Cart Recovery Offer',
                     'exp_env': 'production',

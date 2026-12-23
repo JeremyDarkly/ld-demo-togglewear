@@ -442,3 +442,16 @@ test("an approved order: no revenue stopped", async () => {
   const { all } = await review({ flag: false, decision: approved, total: 120 });
   assert.deepEqual(revenueEvents(all), []);
 });
+
+test("a decision after the shopper was answered, the scripted review after a timeout: no revenue stopped", async () => {
+  const sent = stubClient(false);
+  const declined = { decision: "decline", score: 0, summary: "This order has been stopped." };
+  scripted({ decision: declined, note: GOOD_NOTE });
+  globalThis.judgeReply = PASSES;
+  const ran = await runGraph(context, order("94607", 120), () => {}, () => false, span, () => {});
+  assert.equal(ran, true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(revenueEvents(sent), []);
+  // The rest of the run is still recorded.
+  assert.deepEqual(decisionErrors(sent), [["fraud-decision-agent", "standard", 0]]);
+});

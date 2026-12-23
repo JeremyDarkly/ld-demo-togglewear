@@ -550,7 +550,17 @@ class DemoBuilder:
         print(f"  {exp['exp_name']}")
         if spec["toggle_flag"]:
             self.ldproject.toggle_flag(*spec["toggle_flag"])
-        metrics = [self.ldproject.exp_metric(key, is_group) for key, is_group in spec["metrics"]]
+        # LaunchDarkly makes its ld_autogen__ metrics (AI Cost among them) only
+        # once the project has received its first AI events, which a new
+        # project may not have yet. The experiment is made without one that
+        # is missing rather than not at all, and says which to add later.
+        wanted = []
+        for key, is_group in spec["metrics"]:
+            if key.startswith("ld_autogen__") and not self.ldproject.metric_exists(key):
+                print(f"    {key} does not exist yet; add it to the experiment once AI events arrive")
+                continue
+            wanted.append((key, is_group))
+        metrics = [self.ldproject.exp_metric(key, is_group) for key, is_group in wanted]
         self.ldproject.create_experiment(metrics=metrics, **exp)
         if spec["start_iteration"]:
             self.ldproject.start_exp_iteration(exp["exp_key"], exp["exp_env"])

@@ -775,11 +775,6 @@ ADD_TO_CART_KEY = "add-to-cart"
 UPSELL_ADDED_KEY = "upsell-added"
 CHECKOUT_STARTED_KEY = "checkout-started"
 ORDER_PLACED_KEY = "order-placed"
-# lib/aiCost.ts's event: a model call's cost in US cents. Every Cart
-# Recovery variation runs on Claude Haiku 4.5, priced as its LaunchDarkly
-# model config prices it, US dollars per input and output token.
-AI_COST_KEY = "ai-cost-cents"
-HAIKU_PRICE = (1.1e-6, 5.5e-6)
 REFERRAL_LINK_COPIED_KEY = "referral-link-copied"
 
 EXPERIMENT_VISITORS = 3000
@@ -966,8 +961,6 @@ def cart_recovery_experiment_generator(client):
         client.track("$ld:ai:tokens:input", ctx, data, tokens_in)
         client.track("$ld:ai:tokens:output", ctx, data, tokens_out)
         client.track("$ld:ai:tokens:total", ctx, data, tokens_in + tokens_out)
-        client.track(AI_COST_KEY, ctx, data,
-                     (tokens_in * HAIKU_PRICE[0] + tokens_out * HAIKU_PRICE[1]) * 100)
         score = min(1.0, max(0.0, random.gauss(0.9, 0.06)))
         client.track("$ld:ai:judge:accuracy", ctx,
                      {**data, "judgeConfigKey": "togglewear-accuracy-judge"}, score)
