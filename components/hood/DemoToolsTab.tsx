@@ -13,7 +13,7 @@ import type { DemoResetResponse } from "@/pages/api/demo-reset";
 // the shortcuts: the same switches as the account menu and the generator
 // behind Cmd+K, plus what to put back afterwards.
 
-// The README's "Resetting after a demo" table, which is where it is kept up
+// The "Resetting after a demo" table in docs/demo-beats.md, where it is kept up
 // to date; this is the copy someone mid-call can see without leaving the
 // store.
 const RESTING_STATES: { what: string; state: string }[] = [

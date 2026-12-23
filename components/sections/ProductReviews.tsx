@@ -5,7 +5,7 @@ import { averageRating, reviewsFor } from "@/lib/reviews";
 // ones the Swag Assistant's get-product-details tool returns. With the
 // Poisoned product review switch on, the ToggleWear Hoodie's newest is the
 // AgentCore demo's prompt injection, in plain sight, so the audience sees what
-// the assistant is about to read (README, "AgentCore guardrails").
+// the assistant is about to read (docs/demo-beats.md, "AgentCore guardrails").
 export default function ProductReviews({ slug }: { slug: string }) {
   const { poisonedReview } = useIncidents();
   const reviews = reviewsFor(slug, poisonedReview);

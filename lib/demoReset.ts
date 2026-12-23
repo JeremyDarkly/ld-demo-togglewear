@@ -9,7 +9,7 @@ import { stopGenerator } from "@/lib/generator/runner";
 // makes for each environment with an inline policy allowing exactly these
 // changes in this project's production environment and nothing else. The
 // Delete and Rebuild workflows remove it. Keep RESETS, DemoBuilder's policy
-// and the README's "Resetting after a demo" table in step.
+// and the "Resetting after a demo" table in docs/demo-beats.md in step.
 //
 // Each change goes through LaunchDarkly's REST API as a semantic patch with
 // a comment, so the audit log says the store's reset made it. Something

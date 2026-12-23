@@ -37,7 +37,7 @@ sends search-products no words. The demo's attack is in a tool's output.
 
 The store's pod calls the gateways with its own EKS Pod Identity role, which
 needs bedrock-agentcore:InvokeGateway on them. That role is shared by every
-environment, so it is granted once, by hand (README, "AgentCore guardrails"),
+environment, so it is granted once, by hand (docs/demo-beats.md, "AgentCore guardrails"),
 and this script only checks it.
 
 Optional, like Azure AI Foundry: when it cannot run (no permission, or
