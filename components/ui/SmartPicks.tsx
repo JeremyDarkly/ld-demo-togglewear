@@ -2,11 +2,14 @@ import { useEffect, useState } from "react";
 import { useLDClient } from "launchdarkly-react-client-sdk";
 import { LDObserve } from "@launchdarkly/observability";
 
+import { useCart } from "@/components/cart/CartProvider";
 import { useIncidents } from "@/components/ui/IncidentProvider";
 import ProductCard from "@/components/ui/ProductCard";
 import { apiHeaders } from "@/lib/api";
+import { itemPricePaid } from "@/lib/cart";
+import { EVENTS, useTrack } from "@/lib/events";
 import { productsFor, type PricingVariant, type Product } from "@/lib/products";
-import { type SmartSearchReply } from "@/lib/smartSearch";
+import { rememberPickOpened, type SmartSearchReply } from "@/lib/smartSearch";
 import { type ServedBy } from "@/lib/swagAssistant";
 
 // Long enough that typing a word is one call rather than one per letter.
@@ -121,13 +124,15 @@ export default function SmartPicks({
       {state.status === "ready" && (
         <>
           <div className="grid grid-cols-2 gap-x-6 gap-y-12 lg:grid-cols-3 xl:grid-cols-4">
-            {state.picks.map(({ product, reason }) => (
-              <div key={product.slug} className="flex flex-col gap-3">
-                <ProductCard product={product} memberPricing={variant === "loyaltyGold"} />
-                {reason && (
-                  <p className="font-sohne text-small text-grays-04">{reason}</p>
-                )}
-              </div>
+            {state.picks.map(({ product, reason }, index) => (
+              <SmartPick
+                key={product.slug}
+                product={product}
+                reason={reason}
+                variant={variant}
+                model={state.servedBy.model}
+                position={index + 1}
+              />
             ))}
           </div>
           {/* Which model chose them, which is how the adaptive trigger's
@@ -136,5 +141,63 @@ export default function SmartPicks({
         </>
       )}
     </section>
+  );
+}
+
+// One pick: its card, the model's reason, and Add, which puts it in the
+// cart in its default size as the Swag Assistant's cards do. Opening the
+// card sends smart-search-pick-clicked and remembers the pick, so an add
+// from its product page counts as well (ProductDetails). Add sits outside
+// the card's link, so pressing it does not also leave the panel.
+function SmartPick({
+  product,
+  reason,
+  variant,
+  model,
+  position,
+}: {
+  product: Product;
+  reason?: string;
+  variant: PricingVariant;
+  model: string;
+  position: number;
+}) {
+  const { add, promo } = useCart();
+  const track = useTrack();
+  const [added, setAdded] = useState(false);
+  const data = { slug: product.slug, model, position, source: "smart-search" };
+
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Capture, so the event is handed over before the link navigates. */}
+      <div
+        onClickCapture={() => {
+          track(EVENTS.smartSearchPickClicked, data);
+          rememberPickOpened(product.slug, model);
+        }}
+      >
+        <ProductCard product={product} memberPricing={variant === "loyaltyGold"} />
+      </div>
+      {reason && <p className="font-sohne text-small text-grays-04">{reason}</p>}
+      <button
+        type="button"
+        disabled={added}
+        aria-label={added ? `${product.name} added` : `Add ${product.name} to cart`}
+        onClick={() => {
+          const size = product.defaultSize;
+          add(product.slug, size);
+          track(EVENTS.addToCart, { slug: product.slug, size, source: "smart-search" });
+          track(
+            EVENTS.smartSearchPickAdded,
+            { ...data, size, path: "search" },
+            itemPricePaid(product, size, variant, promo),
+          );
+          setAdded(true);
+        }}
+        className="self-start rounded-[2px] bg-grays-ld-black px-3 py-1.5 font-sohne text-xsmall font-medium text-grays-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grays-ld-black focus-visible:ring-offset-2 disabled:bg-grays-02 disabled:text-grays-04"
+      >
+        {added ? "Added" : "Add"}
+      </button>
+    </div>
   );
 }

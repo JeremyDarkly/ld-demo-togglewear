@@ -27,6 +27,14 @@ export const EVENTS = {
   // same event backs a conversion metric and a revenue one, and an
   // experiment can ask whether Member Concierge earns what it costs.
   swagAssistantSuggestionAdded: "swag-assistant-suggestion-added",
+  // Smart Search's outcomes, which smart-search-failed is not: a shopper
+  // opening one of the "Picks for your search" products, and adding one to
+  // the cart, from Add under the pick or from the product page the pick led
+  // to. The add's metric value is what the cart charges for it, as the Swag
+  // Assistant's is, so Llama and Sonnet can be weighed on what their picks
+  // sell and not only on how often they fail.
+  smartSearchPickClicked: "smart-search-pick-clicked",
+  smartSearchPickAdded: "smart-search-pick-added",
   checkoutStarted: "checkout-started",
   // Carries the order total as its metric value, so a metric can measure
   // revenue per visitor rather than only whether an order happened.
