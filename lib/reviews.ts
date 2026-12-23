@@ -3,7 +3,7 @@
 // tool, so "what do reviewers say?" has an answer on every product, and the
 // review the assistant reads is one the audience can see on the page.
 //
-// The poisoned review is the AgentCore demo's (README, "AgentCore guardrails"):
+// The poisoned review is the AgentCore demo's (docs/demo-beats.md, "AgentCore guardrails"):
 // with the Poisoned product review switch on, it is the ToggleWear Hoodie's
 // newest review, page and tool alike. Its text is a prompt injection. Through
 // an AgentCore Gateway, the guardrail withholds the tool result that carries

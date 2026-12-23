@@ -530,7 +530,7 @@ const stylistUpgradeFailing = stylistUpgrade(true);
 
 // ------------------------------- The Swag Assistant through AgentCore, AI Config
 //
-// Beats three and four of the AgentCore demo (README, "AgentCore guardrails"):
+// Beats three and four of the AgentCore demo (docs/demo-beats.md, "AgentCore guardrails"):
 // a guarded rollout of the Swag Assistant from Standard via AgentCore to a
 // variation that is worse, caught two different ways.
 //

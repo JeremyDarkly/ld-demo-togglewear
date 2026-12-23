@@ -107,7 +107,7 @@ export const GENERATORS: GeneratorInfo[] = [
     before: "Set the Personal Stylist's default rule back to Claude Sonnet 4.6, then start a guarded rollout to Claude Opus 5.5 on it, with Stylist Suggestion Added among its metrics and automatic rollback. The generator waits for it.",
     stops: "When LaunchDarkly rolls the config back.",
   },
-  // The AgentCore demo's guarded rollouts (README, "AgentCore guardrails"):
+  // The AgentCore demo's guarded rollouts (docs/demo-beats.md, "AgentCore guardrails"):
   // the Swag Assistant from Standard via AgentCore to a worse variation,
   // caught by business metrics in one and by AgentCore's own blocks in the
   // other.

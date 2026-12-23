@@ -2304,7 +2304,7 @@ AI_CONFIGS = [
     # attached, and the variation served decides how. disabled, the default
     # rule, asks nothing, so the store judges as before until a shopper or a
     # segment is targeted. Every Jev request needs the TYPESAFE_API_KEY
-    # secret in the build (see the README); without it each one is a
+    # secret in the build (see docs/developing.md); without it each one is a
     # jev-judge-error and the LLM judges still run, unless jev-only is served.
     {'config': {'config_key': 'ai-judge-jev',
                 'config_name': 'Jev Judge',
@@ -2381,7 +2381,7 @@ AI_CONFIGS = [
                                'variations (Standard via AgentCore, its strict twin, Concierge '
                                'Pro and Support Lookup) call their tools through an AgentCore '
                                'Gateway with Bedrock Guardrails; see AgentCore guardrails in '
-                               'the README. Standard (prompt v2) is Standard\'s next prompt on the '
+                               'docs/demo-beats.md. Standard (prompt v2) is Standard\'s next prompt on the '
                                'same model, released with a guarded rollout on the default rule: '
                                'start one from Standard to it with AI Judge Accuracy, Relevance '
                                'and Coherence, AI Completion Errors and Swag Assistant Suggestion '
@@ -2485,7 +2485,7 @@ AI_CONFIGS = [
               + "Keep every answer to one to three short sentences, and recommend at most two "
                 "products. Write plain text with no markdown, headings or bullet points.\n\n"
               + _SWAG_ASSISTANT_GROUNDING)}]},
-         # ---- The AgentCore demo (README, "AgentCore guardrails") ----
+         # ---- The AgentCore demo (docs/demo-beats.md, "AgentCore guardrails") ----
          #
          # Variations whose tools run through an AgentCore Gateway, named in
          # model.custom.agentcore_gateway, so the gateway's guardrails check
@@ -2618,7 +2618,7 @@ AI_CONFIGS = [
      # score. The stages are the Personal Stylist's, ten minutes in all.
      #
      # Not started by the build: the default rule is also where the AgentCore
-     # demo's rollouts run (README, "AgentCore guardrails"), and LaunchDarkly
+     # demo's rollouts run (docs/demo-beats.md, "AgentCore guardrails"), and LaunchDarkly
      # allows one at a time, so this one stays defined until a user starts
      # it, with these metrics, and runs a Swag Assistant prompt v2 generator
      # in the Cmd+K panel (lib/generator/scenarios.ts). Defining it here
@@ -2937,7 +2937,7 @@ def _agent(key, name, description, model, max_tokens, instructions, tools=(), ju
 # and shows the shopper the store's own message for the one it picks. Under
 # choice_confidence_min the store uses the decision the points call for
 # instead. Served to no one: target it to try it, which needs the
-# TYPESAFE_API_KEY repository secret in the build (see the README). Pinned to
+# TYPESAFE_API_KEY repository secret in the build (see docs/developing.md). Pinned to
 # 1.14.0 rather than jev-latest (_JEV, above), so the model can't change under a rollout.
 # Review first: Jev leans towards the first option, and holding an order
 # for a person is the safe direction. LaunchDarkly stores criteria with its
