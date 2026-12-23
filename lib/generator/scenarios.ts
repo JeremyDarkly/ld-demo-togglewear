@@ -6,7 +6,7 @@ import { DEMO_KEY_HEADER } from "@/lib/apiGuard";
 import { rolloutRunning } from "@/lib/ldServer";
 import { PERSONAL_STYLIST_KEY } from "@/lib/personalStylist";
 import { GUARDRAIL_BLOCKED_KEY } from "@/lib/swagAssistantGateway";
-import { SWAG_ASSISTANT_KEY } from "@/lib/swagAssistant";
+import { SWAG_ASSISTANT_KEY, servedByFor } from "@/lib/swagAssistant";
 import { itemPricePaid } from "@/lib/cart";
 import {
   ALL_PRODUCTS,
@@ -1036,24 +1036,59 @@ const SMART_SEARCH_PICKS = [
   [2, 30],
   [3, 40],
 ] as const satisfies readonly [number, number][];
-// Of searches with picks, how often the shopper opens one, and of those how
-// often they add it.
+// What shoppers do with the picks, by the two ways the store lets them add
+// one (components/ui/SmartPicks.tsx). Of searches with picks, some press Add
+// under one, straight from the panel; more open one, and some of those add
+// it on the product page it led to (components/sections/ProductDetails.tsx).
+const SMART_SEARCH_ADD_FROM_PANEL_RATE = 0.08;
 const SMART_SEARCH_CLICK_RATE = 0.3;
-const SMART_SEARCH_ADD_RATE = 0.35;
+const SMART_SEARCH_ADD_AFTER_CLICK_RATE = 0.35;
 const SMART_SEARCH_TRAFFIC_INTERVAL_MS = 1000;
+const SMART_SEARCH_PICK_CLICKED_KEY = "smart-search-pick-clicked";
+const SMART_SEARCH_PICK_ADDED_KEY = "smart-search-pick-added";
 
-// TODO(#85): Smart Search's pick events. Issue 85 is adding them, with their
-// keys still to settle, on the business-outcome-metrics branch. Until it
-// merges this does nothing; once it has, send its two events here, the way
-// the search panel sends them, with the run's track data, and for an add
-// what the cart charges as its value, itemPricePaid(product, size, variant).
-function trackSmartSearchPick(
-  _client: LDClient,
-  _ctx: LDContext,
-  _trackData: object,
-  _pick: { kind: "clicked" | "added"; product: Product; variant: PricingVariant },
+// The pick events as the browser sends them: on the shopper's context with
+// the pick's own data rather than the run's track data, the model by the
+// name the panel shows under the picks, and an add valued at what the cart
+// charges this shopper for it.
+function trackSmartSearchPicks(
+  client: LDClient,
+  ctx: LDContext,
+  model: string,
+  shown: readonly Product[],
+  variant: PricingVariant,
 ) {
-  // Wired in once issue 85 merges.
+  const position = randint(1, shown.length);
+  const product = shown[position - 1];
+  const size = product.defaultSize;
+  const data = { slug: product.slug, model, position, source: "smart-search" };
+  const value = itemPricePaid(product, size, variant);
+
+  if (Math.random() < SMART_SEARCH_ADD_FROM_PANEL_RATE) {
+    client.track(ADD_TO_CART_KEY, ctx, { slug: product.slug, size, source: "smart-search" });
+    client.track(SMART_SEARCH_PICK_ADDED_KEY, ctx, { ...data, size, path: "search" }, value);
+    return;
+  }
+  if (Math.random() >= SMART_SEARCH_CLICK_RATE) return;
+  client.track(SMART_SEARCH_PICK_CLICKED_KEY, ctx, data);
+  if (Math.random() >= SMART_SEARCH_ADD_AFTER_CLICK_RATE) return;
+  client.track(ADD_TO_CART_KEY, ctx, { slug: product.slug, size });
+  client.track(
+    SMART_SEARCH_PICK_ADDED_KEY,
+    ctx,
+    { slug: product.slug, size, model, source: "smart-search", path: "product-page" },
+    value,
+  );
+}
+
+// Distinct products from this shopper's catalogue, in the order shown.
+function shownPicks(variant: PricingVariant, count: number): Product[] {
+  const pool = [...productsFor(variant)];
+  const shown: Product[] = [];
+  while (shown.length < count && pool.length) {
+    shown.push(...pool.splice(randint(0, pool.length - 1), 1));
+  }
+  return shown;
 }
 
 function weightedPick<T>(options: readonly (readonly [T, number])[]): T {
@@ -1098,13 +1133,10 @@ const smartSearchTraffic = steadyTraffic({
     }
     send("$ld:ai:generation:success", 1);
 
-    const picks = weightedPick(SMART_SEARCH_PICKS);
-    if (picks > 0 && Math.random() < SMART_SEARCH_CLICK_RATE) {
-      const product = pick(productsFor(variant));
-      trackSmartSearchPick(client, ctx, trackData, { kind: "clicked", product, variant });
-      if (Math.random() < SMART_SEARCH_ADD_RATE) {
-        trackSmartSearchPick(client, ctx, trackData, { kind: "added", product, variant });
-      }
+    const shown = shownPicks(variant, weightedPick(SMART_SEARCH_PICKS));
+    if (shown.length) {
+      const model = servedByFor(meta.variationKey, config.model?.name ?? "").model;
+      trackSmartSearchPicks(client, ctx, model, shown, variant);
     }
     return meta.variationKey;
   },

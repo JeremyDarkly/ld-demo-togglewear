@@ -206,7 +206,7 @@ export const GENERATORS: GeneratorInfo[] = [
     flagKey: "smart-search",
     name: "Smart Search traffic",
     kind: "AI Config monitoring",
-    does: "Shoppers search the store, about sixty searches a minute, and Smart Search picks for each on whatever model targeting serves: Llama 4 Maverick, or Claude Sonnet 4.6 once the adaptive trigger has switched. Each sends a real search's tokens, duration and success or failure; now and then one fails, never more than one in five minutes.",
+    does: "Shoppers search the store, about sixty searches a minute, and Smart Search picks for each on whatever model targeting serves: Llama 4 Maverick, or Claude Sonnet 4.6 once the adaptive trigger has switched. Each sends a real search's tokens, duration and success or failure, and shoppers open and add its picks; now and then one fails, never more than one in five minutes.",
     purpose: "Fills Smart Search's Monitoring tab with ordinary traffic, a baseline to set beside the outage demo.",
     before: "Nothing. It never sends more than one Smart Search Failed in five minutes, so it cannot set off the adaptive trigger by itself.",
     stops: "After 30 minutes, or when stopped.",
