@@ -6,10 +6,20 @@ import { DEMO_KEY_HEADER } from "@/lib/apiGuard";
 import { rolloutRunning } from "@/lib/ldServer";
 import { PERSONAL_STYLIST_KEY } from "@/lib/personalStylist";
 import { GUARDRAIL_BLOCKED_KEY } from "@/lib/swagAssistantGateway";
-import { SWAG_ASSISTANT_KEY } from "@/lib/swagAssistant";
+import { SWAG_ASSISTANT_KEY, servedByFor } from "@/lib/swagAssistant";
 import { itemPricePaid } from "@/lib/cart";
-import { ALL_PRODUCTS, BEST_SELLERS } from "@/lib/products";
+import {
+  ALL_PRODUCTS,
+  BEST_SELLERS,
+  productsFor,
+  type PricingVariant,
+  type Product,
+} from "@/lib/products";
+import { variantFor, type LoyaltyTier } from "@/lib/shopper";
+import { SMART_SEARCH_FAILED_KEY, SMART_SEARCH_KEY } from "@/lib/smartSearch";
+import { TOOL_CALL_ERROR_KEY } from "@/lib/toolCallErrors";
 import type { GeneratorStatus } from "@/lib/generator/catalog";
+import { SteadyRun, takeFailureSlot, type SteadyOutcome } from "@/lib/generator/steady";
 import {
   botContext,
   guestContext,
@@ -686,6 +696,87 @@ const SWAG_SUGGESTION_KEY = "swag-assistant-suggestion-added";
 // members-only products, and their price before any member discount.
 const SWAG_RECOMMENDABLE = ALL_PRODUCTS.filter((p) => !p.membersOnly);
 
+// One Swag Assistant reply's events, on its run's track data, as
+// pages/api/swag-assistant sends them: each tool call, the duration, success
+// or error, tokens, all three judges' scores, now and then a thumb
+// (pages/api/swag-assistant/feedback.ts), and sometimes the shopper adding
+// what it recommended, as components/ui/ChatPanel.tsx sends it, valued at
+// what the cart charges this shopper for it. Ranges are [low, high] and
+// scores are means; each draw adds its own noise.
+type SwagReply = {
+  tools: readonly string[];
+  // When set, ai-tool-call-error for each call too, failed this often, as
+  // the route's toolCallReporter sends it.
+  toolErrorRate?: number;
+  duration: number;
+  input: [number, number];
+  output: [number, number];
+  errorRate: number;
+  accuracy: number;
+  relevance: number;
+  coherence: number;
+  thumbRate: number;
+  thumbsDown: number;
+  suggestionRate: number;
+  recommendable: readonly Product[];
+  variant: PricingVariant;
+};
+
+// Standard on Nova 2 Lite, for a shopper on the default rule.
+const SWAG_STANDARD_REPLY: SwagReply = {
+  tools: SWAG_TOOLS,
+  duration: 2400,
+  input: [1800, 2300],
+  output: [50, 110],
+  errorRate: 0.01,
+  accuracy: 0.9,
+  relevance: 0.86,
+  coherence: 0.9,
+  thumbRate: 0.08,
+  thumbsDown: 0.15,
+  suggestionRate: SWAG_SUGGESTION_RATE,
+  recommendable: SWAG_RECOMMENDABLE,
+  variant: "default",
+};
+
+function sendSwagReply(client: LDClient, ctx: LDContext, trackData: object, reply: SwagReply) {
+  const send = (key: string, value: number, data: object = trackData) => client.track(key, ctx, data, value);
+  const calls = randint(1, 3);
+  for (let i = 0; i < calls; i++) {
+    const toolKey = pick(reply.tools);
+    send("$ld:ai:tool_call", 1, { ...trackData, toolKey });
+    if (reply.toolErrorRate !== undefined) {
+      send(TOOL_CALL_ERROR_KEY, Math.random() < reply.toolErrorRate ? 1 : 0, { ...trackData, toolKey });
+    }
+  }
+  send("$ld:ai:duration:total", clamp(Math.round(gauss(reply.duration, reply.duration / 6)), 900, reply.duration + 2600));
+  if (Math.random() < reply.errorRate) {
+    send("$ld:ai:generation:error", 1);
+    return;
+  }
+  send("$ld:ai:generation:success", 1);
+  const input = randint(...reply.input);
+  const output = randint(...reply.output);
+  send("$ld:ai:tokens:total", input + output);
+  send("$ld:ai:tokens:input", input);
+  send("$ld:ai:tokens:output", output);
+  send(ACCURACY_METRIC_KEY, clamp(gauss(reply.accuracy, 0.05), 0, 1), { ...trackData, judgeConfigKey: ACCURACY_JUDGE_KEY });
+  send(RELEVANCE_METRIC_KEY, clamp(gauss(reply.relevance, 0.06), 0, 1), { ...trackData, judgeConfigKey: RELEVANCE_JUDGE_KEY });
+  send(COHERENCE_METRIC_KEY, clamp(gauss(reply.coherence, 0.05), 0, 1), { ...trackData, judgeConfigKey: COHERENCE_JUDGE_KEY });
+  if (Math.random() < reply.thumbRate) {
+    const down = Math.random() < reply.thumbsDown;
+    send(down ? "$ld:ai:feedback:user:negative" : "$ld:ai:feedback:user:positive", 1);
+  }
+  if (Math.random() < clamp(reply.suggestionRate, 0.02, 1)) {
+    const product = pick(reply.recommendable);
+    const size = product.defaultSize;
+    const path = Math.random() < 0.7 ? "chat" : "product-page";
+    const data = { slug: product.slug, size, source: "swag-assistant" };
+    client.track(ADD_TO_CART_KEY, ctx, data);
+    client.track(SWAG_SUGGESTION_KEY, ctx, { ...data, path }, itemPricePaid(product, size, reply.variant));
+  }
+}
+
 function swagPromptV2(failing: boolean): Scenario {
   return async (run) => {
     const { client, signal } = run;
@@ -721,7 +812,6 @@ function swagPromptV2(failing: boolean): Scenario {
       const variationKey = meta?.variationKey;
       if (enabled && config && (variationKey === SWAG_PROMPT_CONTROL || variationKey === SWAG_PROMPT_V2)) {
         const trackData = makeRunTrackData({ configKey: SWAG_ASSISTANT_KEY, config, meta });
-        const send = (key: string, value: number, data: object = trackData) => client.track(key, ctx, data, value);
         const onV2 = variationKey === SWAG_PROMPT_V2;
 
         // How far v2 sits from Standard: a little ahead when healthy, level
@@ -736,51 +826,19 @@ function swagPromptV2(failing: boolean): Scenario {
           lift = onV2 ? -0.3 * progress : 0;
         }
 
-        const calls = randint(1, 3);
-        for (let i = 0; i < calls; i++) {
-          send("$ld:ai:tool_call", 1, { ...trackData, toolKey: pick(SWAG_TOOLS) });
-        }
-        send("$ld:ai:duration:total", clamp(Math.round(gauss(2400, 400)), 900, 5000));
-        if (Math.random() < 0.01) {
-          send("$ld:ai:generation:error", 1);
-        } else {
-          send("$ld:ai:generation:success", 1);
+        sendSwagReply(client, ctx, trackData, {
+          ...SWAG_STANDARD_REPLY,
           // One prompt is a few sentences longer than the other, which is
           // nothing beside the catalog and tool results in every request.
-          const input = randint(1800, 2300) + (onV2 ? 40 : 0);
-          const output = randint(50, 110);
-          send("$ld:ai:tokens:total", input + output);
-          send("$ld:ai:tokens:input", input);
-          send("$ld:ai:tokens:output", output);
+          input: SWAG_STANDARD_REPLY.input.map((n) => n + (onV2 ? 40 : 0)) as [number, number],
           // A question back is still accurate and reads well; it just does
           // not answer what was asked, which is the Relevance judge's call.
-          send(ACCURACY_METRIC_KEY, clamp(gauss(0.9, 0.05), 0, 1), {
-            ...trackData,
-            judgeConfigKey: ACCURACY_JUDGE_KEY,
-          });
-          send(RELEVANCE_METRIC_KEY, clamp(gauss(0.86 + lift, 0.06), 0, 1), {
-            ...trackData,
-            judgeConfigKey: RELEVANCE_JUDGE_KEY,
-          });
-          send(COHERENCE_METRIC_KEY, clamp(gauss(0.9, 0.05), 0, 1), {
-            ...trackData,
-            judgeConfigKey: COHERENCE_JUDGE_KEY,
-          });
-          if (Math.random() < 0.08) {
-            const down = Math.random() < 0.15 - lift;
-            send(down ? "$ld:ai:feedback:user:negative" : "$ld:ai:feedback:user:positive", 1);
-          }
+          relevance: 0.86 + lift,
+          thumbsDown: 0.15 - lift,
           // Shoppers take a healthy v2's single pick more often, and hardly
           // ever add from a failing one's questions.
-          if (Math.random() < clamp(SWAG_SUGGESTION_RATE + 1.5 * lift, 0.02, 1)) {
-            const product = pick(SWAG_RECOMMENDABLE);
-            const size = product.defaultSize;
-            const path = Math.random() < 0.7 ? "chat" : "product-page";
-            const data = { slug: product.slug, size, source: "swag-assistant" };
-            client.track(ADD_TO_CART_KEY, ctx, data);
-            client.track(SWAG_SUGGESTION_KEY, ctx, { ...data, path }, itemPricePaid(product, size, "default"));
-          }
-        }
+          suggestionRate: SWAG_SUGGESTION_RATE + 1.5 * lift,
+        });
       }
 
       sent += 1;
@@ -797,6 +855,272 @@ function swagPromptV2(failing: boolean): Scenario {
     return `The rollout to prompt v2 ${outcome} after ${sent.toLocaleString()} chats.`;
   };
 }
+
+// ------------------------------------ Steady traffic, AI Configs
+//
+// For the Monitoring tabs of the two AI Configs a presenter otherwise fills
+// by hand, a chat or a search at a time: made-up shoppers using the Swag
+// Assistant and Smart Search at a steady pace, on whichever variation
+// targeting serves each one. Like the guarded releases above, each is a real
+// evaluation of the config for a made-up shopper, and the events a real run
+// sends are sent on its track data, with no model called. Nothing changes
+// over time: this is a store on an ordinary afternoon, not a story.
+//
+// Each pauses while a guarded rollout runs on its config, so the rollout's
+// own generator decides what that rollout sees.
+const STEADY_LIMIT_MS = 30 * 60_000;
+
+function steadyTraffic(options: {
+  configKey: string;
+  name: string;
+  noun: string;
+  intervalMs: number;
+  // One shopper's chat or search, and what became of it.
+  once: (client: LDClient) => Promise<SteadyOutcome>;
+}): Scenario {
+  const { configKey, name, noun, intervalMs, once } = options;
+  return async (run) => {
+    const { client, signal } = run;
+    const aiClient = await getAiClient();
+    if (!aiClient) return "The LaunchDarkly AI client could not start.";
+
+    const deadline = Date.now() + STEADY_LIMIT_MS;
+    const steady = new SteadyRun(name, noun);
+
+    run.update({ state: "running", detail: `Shoppers using the ${name}.` });
+    while (Date.now() < deadline) {
+      if (rolloutRunning(configKey)) {
+        run.update(steady.pause());
+        await sleep(2000, signal);
+        continue;
+      }
+
+      const { patch, stop } = steady.record(await once(client));
+      run.update(patch);
+      if (stop) return stop;
+      if (patch.detail) flush(client);
+      await sleep(uniform(0.5, 1.5) * intervalMs, signal);
+    }
+
+    run.update({ sent: steady.sent });
+    return `Stopped after 30 minutes. ${noun}: ${steady.said()}.`;
+  };
+}
+
+// Why a shopper was not served: the config switched off, or not evaluated
+// at all, against targeting that gives this one shopper the disabled
+// variation while others are served.
+async function notServed(client: LDClient, configKey: string, ctx: LDContext): Promise<SteadyOutcome> {
+  const { reason } = await client.variationDetail(configKey, ctx, null);
+  return reason.kind === "OFF" || reason.kind === "ERROR" ? "off" : "excluded";
+}
+
+// A made-up shopper's pricing, from the tier shopperContext gave them, as
+// lib/shopper.ts's variantFor works it out for a real one.
+const variantOf = (ctx: LDContext) => variantFor((ctx as { tier?: LoyaltyTier }).tier ?? "none");
+
+// ------------------------------------------- Swag Assistant traffic
+//
+// Targeting serves Standard to everyone but Gold and Platinum members, who
+// get Member Concierge, so about one chat in five lands there. Member
+// Concierge is Claude Sonnet 4.6 with a longer prompt and a warmer, longer
+// answer: slower and dearer than Standard's Nova 2 Lite, scoring a little
+// higher, and its recommendations, members-only products included, are
+// added a little more often. Any other variation targeting serves (an
+// AgentCore or Foundry one, prompt v2 once it has rolled out) answers like
+// Standard.
+const SWAG_REPLIES: Record<string, Partial<SwagReply>> = {
+  "member-concierge": {
+    duration: 4200,
+    input: [2600, 3200],
+    output: [140, 280],
+    accuracy: 0.92,
+    relevance: 0.89,
+    coherence: 0.93,
+    thumbsDown: 0.1,
+    suggestionRate: 0.24,
+  },
+};
+const swagRecommendable = (variant: PricingVariant) => productsFor(variant);
+const SWAG_TRAFFIC_INTERVAL_MS = 1500;
+
+const swagAssistantTraffic = steadyTraffic({
+  configKey: SWAG_ASSISTANT_KEY,
+  name: "Swag Assistant",
+  noun: "Chats",
+  intervalMs: SWAG_TRAFFIC_INTERVAL_MS,
+  once: async (client) => {
+    const ctx = shopperContext();
+    const { enabled, config, meta } = await inspectConfig(SWAG_ASSISTANT_KEY, ctx);
+    if (!enabled || !config || !meta?.variationKey) return notServed(client, SWAG_ASSISTANT_KEY, ctx);
+    const trackData = makeRunTrackData({ configKey: SWAG_ASSISTANT_KEY, config, meta });
+    const variant = variantOf(ctx);
+    sendSwagReply(client, ctx, trackData, {
+      ...SWAG_STANDARD_REPLY,
+      // The tools this variation was given, when it names them.
+      tools: config.tools && Object.keys(config.tools).length ? Object.keys(config.tools) : SWAG_TOOLS,
+      // About one call in a hundred fails, as get-product-details does for a
+      // slug the model made up.
+      toolErrorRate: 0.01,
+      recommendable: swagRecommendable(variant),
+      variant,
+      ...SWAG_REPLIES[meta.variationKey],
+    });
+    return { variation: meta.variationKey };
+  },
+});
+
+// --------------------------------------------- Smart Search traffic
+//
+// One search, one model call, as pages/api/smart-search makes it: duration,
+// success or error and tokens on the run's track data, and for a failed one
+// smart-search-failed as well. No judges and no thumbs, since the config has
+// neither. Llama 4 Maverick serves everyone; Claude Sonnet 4.6 only once the
+// adaptive trigger has switched the default rule, and this follows it.
+//
+// The prompt is mostly the shopper's catalogue as JSON, so input tokens are
+// worked out from that catalogue, member or not, at about four characters a
+// token.
+const SMART_SEARCH_PROMPT_TOKENS = 230;
+const smartSearchInput = (variant: PricingVariant) =>
+  SMART_SEARCH_PROMPT_TOKENS +
+  Math.round(
+    JSON.stringify(
+      productsFor(variant).map((p) => ({
+        slug: p.slug,
+        name: p.name,
+        priceUsd: p.priceUsd,
+        category: p.category,
+        description: p.description,
+        detail: p.detail.split("\n")[0],
+      })),
+    ).length / 4,
+  );
+const SMART_SEARCH_INPUT: Record<PricingVariant, number> = {
+  default: smartSearchInput("default"),
+  loyaltyGold: smartSearchInput("loyaltyGold"),
+};
+
+// A failed search is a reply that is not usable JSON, about one in a
+// hundred on Llama and fewer on Claude. Every one also sends smart-search-failed, which
+// the config's adaptive trigger counts: more than 3 in 5 minutes switches
+// the live default rule to Claude. So the generator never sends more than
+// one in any 5 minutes, which leaves the trigger to the Search model outage
+// switch, as the demo script has it.
+const SMART_SEARCH_PROFILES: Record<string, { duration: number; output: [number, number]; errorRate: number }> = {
+  "llama-4-maverick": { duration: 1100, output: [50, 120], errorRate: 1 / 100 },
+  "claude-sonnet-4-6": { duration: 2300, output: [70, 150], errorRate: 1 / 150 },
+};
+const SMART_SEARCH_FAILURE_GAP_MS = 5 * 60_000;
+// How a search goes for the shopper: most get two or three picks, some one,
+// and about one in eight none at all, the model finding nothing that fits.
+const SMART_SEARCH_PICKS = [
+  [0, 12],
+  [1, 18],
+  [2, 30],
+  [3, 40],
+] as const satisfies readonly [number, number][];
+// What shoppers do with the picks, by the two ways the store lets them add
+// one (components/ui/SmartPicks.tsx). Of searches with picks, some press Add
+// under one, straight from the panel; more open one, and some of those add
+// it on the product page it led to (components/sections/ProductDetails.tsx).
+const SMART_SEARCH_ADD_FROM_PANEL_RATE = 0.08;
+const SMART_SEARCH_CLICK_RATE = 0.3;
+const SMART_SEARCH_ADD_AFTER_CLICK_RATE = 0.35;
+const SMART_SEARCH_TRAFFIC_INTERVAL_MS = 1000;
+const SMART_SEARCH_PICK_CLICKED_KEY = "smart-search-pick-clicked";
+const SMART_SEARCH_PICK_ADDED_KEY = "smart-search-pick-added";
+
+// The pick events as the browser sends them: on the shopper's context with
+// the pick's own data rather than the run's track data, the model by the
+// name the panel shows under the picks, and an add valued at what the cart
+// charges this shopper for it.
+function trackSmartSearchPicks(
+  client: LDClient,
+  ctx: LDContext,
+  model: string,
+  shown: readonly Product[],
+  variant: PricingVariant,
+) {
+  const position = randint(1, shown.length);
+  const product = shown[position - 1];
+  const size = product.defaultSize;
+  const data = { slug: product.slug, model, position, source: "smart-search" };
+  const value = itemPricePaid(product, size, variant);
+
+  if (Math.random() < SMART_SEARCH_ADD_FROM_PANEL_RATE) {
+    client.track(ADD_TO_CART_KEY, ctx, { slug: product.slug, size, source: "smart-search" });
+    client.track(SMART_SEARCH_PICK_ADDED_KEY, ctx, { ...data, size, path: "search" }, value);
+    return;
+  }
+  if (Math.random() >= SMART_SEARCH_CLICK_RATE) return;
+  client.track(SMART_SEARCH_PICK_CLICKED_KEY, ctx, data);
+  if (Math.random() >= SMART_SEARCH_ADD_AFTER_CLICK_RATE) return;
+  client.track(ADD_TO_CART_KEY, ctx, { slug: product.slug, size });
+  client.track(
+    SMART_SEARCH_PICK_ADDED_KEY,
+    ctx,
+    { slug: product.slug, size, model, source: "smart-search", path: "product-page" },
+    value,
+  );
+}
+
+// Distinct products from this shopper's catalogue, in the order shown.
+function shownPicks(variant: PricingVariant, count: number): Product[] {
+  const pool = [...productsFor(variant)];
+  const shown: Product[] = [];
+  while (shown.length < count && pool.length) {
+    shown.push(...pool.splice(randint(0, pool.length - 1), 1));
+  }
+  return shown;
+}
+
+function weightedPick<T>(options: readonly (readonly [T, number])[]): T {
+  const total = options.reduce((sum, [, weight]) => sum + weight, 0);
+  let roll = Math.random() * total;
+  for (const [value, weight] of options) {
+    roll -= weight;
+    if (roll < 0) return value;
+  }
+  return options[options.length - 1][0];
+}
+
+const smartSearchTraffic = steadyTraffic({
+  configKey: SMART_SEARCH_KEY,
+  name: "Smart Search",
+  noun: "Searches",
+  intervalMs: SMART_SEARCH_TRAFFIC_INTERVAL_MS,
+  once: async (client) => {
+    const ctx = shopperContext();
+    const { enabled, config, meta } = await inspectConfig(SMART_SEARCH_KEY, ctx);
+    if (!enabled || !config || !meta?.variationKey) return notServed(client, SMART_SEARCH_KEY, ctx);
+    const trackData = makeRunTrackData({ configKey: SMART_SEARCH_KEY, config, meta });
+    const send = (key: string, value: number) => client.track(key, ctx, trackData, value);
+    const profile = SMART_SEARCH_PROFILES[meta.variationKey] ?? SMART_SEARCH_PROFILES["llama-4-maverick"];
+    const variant = variantOf(ctx);
+
+    send("$ld:ai:duration:total", clamp(Math.round(gauss(profile.duration, profile.duration / 5)), 300, profile.duration * 3));
+    const input = SMART_SEARCH_INPUT[variant] + randint(0, 12);
+    const output = randint(...profile.output);
+    send("$ld:ai:tokens:total", input + output);
+    send("$ld:ai:tokens:input", input);
+    send("$ld:ai:tokens:output", output);
+
+    if (Math.random() < profile.errorRate && takeFailureSlot(SMART_SEARCH_FAILED_KEY, SMART_SEARCH_FAILURE_GAP_MS)) {
+      send("$ld:ai:generation:error", 1);
+      client.track(SMART_SEARCH_FAILED_KEY, ctx, { model: config.model?.name ?? "" }, 1);
+      return { variation: meta.variationKey };
+    }
+    send("$ld:ai:generation:success", 1);
+
+    const shown = shownPicks(variant, weightedPick(SMART_SEARCH_PICKS));
+    if (shown.length) {
+      const model = servedByFor(meta.variationKey, config.model?.name ?? "").model;
+      trackSmartSearchPicks(client, ctx, model, shown, variant);
+    }
+    return { variation: meta.variationKey };
+  },
+});
 
 // ------------------------------ Personal Stylist shadow traffic, AI Config
 
@@ -1260,6 +1584,8 @@ export const SCENARIOS = {
   swagPromptV2: swagPromptV2(false),
   swagPromptV2Regression: swagPromptV2(true),
   stylistShadowTraffic,
+  swagAssistantTraffic,
+  smartSearchTraffic,
   announcementOffer,
   upsellPicks,
   expressCheckout,
