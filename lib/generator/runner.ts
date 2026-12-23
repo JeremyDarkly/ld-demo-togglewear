@@ -39,6 +39,33 @@ export async function startGenerator(id: GeneratorId, port?: number) {
   const existing = runs.get(id);
   if (existing && isActive(existing.status.state)) return;
 
+  // Two guarded-release stories on one config, such as the healthy and the
+  // failing prompt v2, would send LaunchDarkly a mix of both, and the
+  // rollout would decide on neither. So one at a time per config.
+  const info = GENERATORS.find((g) => g.id === id);
+  const rival =
+    info?.group === "Guarded releases"
+      ? GENERATORS.find(
+          (g) =>
+            g.id !== id &&
+            g.group === "Guarded releases" &&
+            g.flagKey === info.flagKey &&
+            isActive(runs.get(g.id)?.status.state ?? "idle"),
+        )
+      : undefined;
+  if (rival) {
+    runs.set(id, {
+      controller: new AbortController(),
+      status: {
+        ...idle(id),
+        state: "error",
+        detail: `${rival.name}${rival.outcome === "rollsBack" ? " (rolls back)" : rival.outcome === "succeeds" ? " (succeeds)" : ""} is already sending traffic to this rollout. Stop it first.`,
+        endedAt: Date.now(),
+      },
+    });
+    return;
+  }
+
   const controller = new AbortController();
   const run: Run = {
     controller,

@@ -1576,6 +1576,21 @@ _SWAG_CONCIERGE_MESSAGES = [{'role': 'system', 'content': (
       "line.\n\n"
     + _SWAG_ASSISTANT_GROUNDING)}]
 
+# Standard's prompt v2, the target of the Swag Assistant's guarded rollout.
+# Standard's length, format and grounding, with a different way of
+# recommending: one pick, with its price and reason, instead of up to two
+# for the shopper to choose between.
+_SWAG_STANDARD_V2_MESSAGES = [{'role': 'system', 'content': (
+    _SWAG_ASSISTANT_OPENING
+    + "Keep every answer to one to three short sentences. When the shopper is looking for "
+      "something, lead with the one product that fits best, by name and with its price, and "
+      "say in a few words why it fits what they asked for. Name a second product only when it "
+      "is a real alternative, at a different price, fit or style, and say who it suits. If "
+      "the request is too vague to pick for, ask one short question about what matters most "
+      "to them rather than guessing. Write plain text with no markdown, headings or bullet "
+      "points.\n\n"
+    + _SWAG_ASSISTANT_GROUNDING)}]
+
 # The Personal Stylist's prompt: how to write a note, then the facts it is
 # written from. The facts go in a user message because Bedrock's Claude
 # models refuse a conversation that is only a system message.
@@ -2381,7 +2396,12 @@ AI_CONFIGS = [
                                'variations (Standard via AgentCore, its strict twin, Concierge '
                                'Pro and Support Lookup) call their tools through an AgentCore '
                                'Gateway with Bedrock Guardrails; see AgentCore guardrails in '
-                               'the README.',
+                               'the README. Standard (prompt v2) is Standard\'s next prompt on the '
+                               'same model, released with a guarded rollout on the default rule: '
+                               'start one from Standard to it with AI Judge Accuracy, Relevance '
+                               'and Coherence, AI Completion Errors and Swag Assistant Suggestion '
+                               'Added as metrics and automatic rollback on, then start a Swag '
+                               'Assistant prompt v2 generator in the Cmd+K panel.',
                 'tags': ['ai-config', 'swag-assistant', 'togglewear']},
      'variations': [
          {'ai_config_version_key': 'standard',
@@ -2398,6 +2418,25 @@ AI_CONFIGS = [
               + "Keep every answer to one to three short sentences, and recommend at most two "
                 "products. Write plain text with no markdown, headings or bullet points.\n\n"
               + _SWAG_ASSISTANT_GROUNDING)}]},
+         # Standard's next prompt, on the same model with the same limit, so
+         # the guarded rollout below compares the prompts and nothing else.
+         # The change a merchandiser would ask for after reading transcripts:
+         # Standard names up to two products and leaves the choice to the
+         # shopper, so v2 leads with one pick, its price and why it fits,
+         # offers an alternative only when it is a real one, and asks one
+         # question rather than guessing when it has nothing to pick from.
+         # Whether shoppers add more of what it recommends is
+         # swag-assistant-suggestion-added's to say, not the judges'.
+         {'ai_config_version_key': 'standard-v2',
+          'ai_model_config_key': _NOVA,
+          'ai_config_version_name': 'Standard (prompt v2)',
+          'description': 'Standard\'s next prompt on the same Amazon Nova 2 Lite: one '
+                         'recommendation first, with its price and why it fits, then at most '
+                         'one alternative. Released from Standard with a guarded rollout. '
+                         'Serves no one until then.',
+          'model': {'modelName': _NOVA_ID,
+                    'parameters': {'maxTokens': 300}},
+          'messages': _SWAG_STANDARD_V2_MESSAGES},
          {'ai_config_version_key': 'member-concierge',
           'ai_model_config_key': _SONNET,
           'ai_config_version_name': 'Member Concierge',
@@ -2586,7 +2625,32 @@ AI_CONFIGS = [
      'rules': [['member-concierge',
                 [{'contextKind': 'user', 'attribute': 'segmentMatch', 'op': 'segmentMatch',
                   'negate': False, 'values': ['gold-members', 'platinum-members']}]]],
-     'fallthrough': 'standard'},
+     'fallthrough': 'standard',
+     # A prompt change rather than a model swap, on the default rule, so it
+     # reaches the shoppers Standard serves and leaves members on Member
+     # Concierge. Gated on all three judges the config runs, errors, and
+     # whether shoppers add what the chat recommended, which no judge can
+     # score. The stages are the Personal Stylist's, ten minutes in all.
+     #
+     # Not started by the build: the default rule is also where the AgentCore
+     # demo's rollouts run (README, "AgentCore guardrails"), and LaunchDarkly
+     # allows one at a time, so this one stays defined until a user starts
+     # it, with these metrics, and runs a Swag Assistant prompt v2 generator
+     # in the Cmd+K panel (lib/generator/scenarios.ts). Defining it here
+     # still has ci_eval.py evaluate standard-v2 offline before it serves
+     # anyone, since a guarded rollout's target counts as served.
+     'guarded_rollout': {'control': 'standard',
+                         'target': 'standard-v2',
+                         'start_at_build': False,
+                         'metrics': ['ai-judge-accuracy',
+                                     'ai-judge-relevance',
+                                     'ai-judge-coherence',
+                                     'ai-completion-errors',
+                                     'swag-assistant-suggestion-added'],
+                         'stages': [{'allocation': 5000, 'durationMillis': 150000},
+                                    {'allocation': 10000, 'durationMillis': 150000},
+                                    {'allocation': 25000, 'durationMillis': 150000},
+                                    {'allocation': 50000, 'durationMillis': 150000}]}},
 
     # ---- The Personal Stylist ----
     #

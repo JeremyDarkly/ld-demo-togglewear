@@ -349,8 +349,11 @@ class DemoBuilder:
             judges = len(spec.get("judges", []))
             print(f"  AI Config created: {spec['config']['config_name']}"
                   + (f" ({judges} judge{'s' if judges > 1 else ''} on each variation)" if judges else ""))
-            if spec.get("guarded_rollout"):
-                self.start_ai_config_guarded_rollout(key, env, spec["guarded_rollout"])
+            # A rollout marked start_at_build False is defined for a user to
+            # start live, from the UI, with the metrics it lists.
+            rollout = spec.get("guarded_rollout")
+            if rollout and rollout.get("start_at_build", True):
+                self.start_ai_config_guarded_rollout(key, env, rollout)
             # Last, once the config is on: the trigger switches the default
             # rule, which has to exist and be serving for that to mean anything.
             if spec.get("adaptive_trigger"):

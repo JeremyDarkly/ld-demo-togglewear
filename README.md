@@ -310,6 +310,8 @@ Press **Cmd+K** (Ctrl+K off a Mac) on any page to open the demo generator. It pl
 | | Personal Stylist on Opus 5.5 (rolls back) | AI | Opus's judge scores and shoppers' adds slip after four minutes, and LaunchDarkly rolls it back |
 | | Swag Assistant on Concierge Pro | AI | Safe, but slower, dearer and selling less after two minutes; AgentCore blocks nothing and LaunchDarkly rolls it back on Add to Cart ([AgentCore guardrails](#agentcore-guardrails)) |
 | | Swag Assistant on Support Lookup | AI | AgentCore blocks Support Lookup's leaked orders after two minutes, and LaunchDarkly rolls it back on the block rate |
+| | Swag Assistant prompt v2 (succeeds) | AI | A prompt change on the same model: v2's replies score a little higher on relevance and shoppers add what it recommends more often, and the rollout reaches 100% |
+| | Swag Assistant prompt v2 (rolls back) | AI | After four minutes v2 asks questions back instead of recommending; relevance and Swag Assistant Suggestion Added fall, and LaunchDarkly rolls it back |
 | Shadow tests | Personal Stylist shadow traffic | AI | Real notes from the store's own Personal Stylist route, about ten a minute for new guest shoppers, so a shadow test on the config has requests to run on. Stops after 30 minutes |
 | Experiments | Announcement Banner Offer | 08 | 3,000 guests, about 30 seconds |
 | | Complete Your Look Picks | 09 | 3,000 shoppers, about 30 seconds |
