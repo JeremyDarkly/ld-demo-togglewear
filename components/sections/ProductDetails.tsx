@@ -20,6 +20,7 @@ import { EVENTS, useTrack } from "@/lib/events";
 import { recordFlagError } from "@/lib/flagErrors";
 import { itemPricePaid } from "@/lib/cart";
 import { recommendedIn } from "@/lib/swagAssistant";
+import { takeOpenedPick } from "@/lib/smartSearch";
 
 class UnknownSkuError extends Error {
   name = "UnknownSkuError";
@@ -119,6 +120,16 @@ export default function ProductDetails({
         track(
           EVENTS.swagAssistantSuggestionAdded,
           { slug: product.slug, size, source: "swag-assistant", path: "product-page" },
+          itemPricePaid(product, size, variant, promo),
+        );
+      }
+      // The same for a Smart Search pick the shopper opened this visit: the
+      // first add of it here counts as adding the pick.
+      const pick = takeOpenedPick(product.slug);
+      if (pick) {
+        track(
+          EVENTS.smartSearchPickAdded,
+          { slug: product.slug, size, model: pick.model, source: "smart-search", path: "product-page" },
           itemPricePaid(product, size, variant, promo),
         );
       }

@@ -241,6 +241,45 @@ METRICS = [
      'success_criteria': 'LowerThanBaseline',
      'unit_aggregation_type': 'sum',
      'tags': ['adaptive-trigger', 'ai-config', 'smart-search', 'togglewear']},
+    # ---- Smart Search: business outcome ----
+    #
+    # What smart-search-failed cannot say: whether the picks were any good.
+    # The search panel sends them (lib/events.ts): a shopper opening a pick,
+    # and adding one, from Add under it or from the product page it led to.
+    # Clicked and Added are conversions; Pick Revenue reads Added's value,
+    # what the cart charges for the product, as Order Revenue reads Order
+    # Placed's. Together they answer whether Llama 4 Maverick picks as well
+    # as Claude Sonnet 4.6 for less, on an experiment or guarded rollout on
+    # the smart-search AI Config.
+    {'metric_key': 'smart-search-pick-clicked',
+     'metric_name': 'Smart Search Pick Clicked',
+     'event_key': 'smart-search-pick-clicked',
+     'metric_description': 'Opened one of the products under "Picks for your search".',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'togglewear']},
+    {'metric_key': 'smart-search-pick-added',
+     'metric_name': 'Smart Search Pick Added',
+     'event_key': 'smart-search-pick-added',
+     'metric_description': 'Added a Smart Search pick to the cart, from the search panel or from '
+                           'the product page the pick led to.',
+     'numeric': False,
+     'unit': '',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'togglewear']},
+    {'metric_key': 'smart-search-pick-revenue',
+     'metric_name': 'Smart Search Pick Revenue',
+     'event_key': 'smart-search-pick-added',
+     'metric_description': 'What the Smart Search picks sold, in US dollars at the price the '
+                           'shopper pays, discounts applied, before tax.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'HigherThanBaseline',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'smart-search', 'revenue', 'togglewear']},
 
     # ---- The Order Review's judges ----
     #
@@ -623,6 +662,48 @@ METRICS = [
      'unit_aggregation_type': 'average',
      'randomization_units': ['user'],
      'tags': ['ai-config', 'togglewear']},
+    # Order Review's business outcome, which Decision Policy, a quality score,
+    # is not: what each decision stopped, in dollars. Sent by
+    # pages/api/order-review/index.ts once the graph has decided, on the
+    # Order Decision agent's run, with the order total (discounts and tax
+    # included, as Order Revenue's) as the value (revenueOutcomes in
+    # lib/orderReview.ts). Held is revenue waiting on a reviewer, Declined is
+    # revenue the store turned away, and False Decline is the part of that
+    # the risk rules would have approved, the rules being the answer
+    # decision-matches-points checks the model against: a proxy for good
+    # customers lost. Summed per shopper, so each reads as dollars stopped
+    # per shopper. The scripted fallback is the rules, so it sends none.
+    {'metric_key': 'order-review-revenue-held',
+     'metric_name': 'Order Review Revenue Held',
+     'event_key': 'order-review-revenue-held',
+     'metric_description': 'The total of orders Order Review held for a human reviewer, in US dollars.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
+    {'metric_key': 'order-review-revenue-declined',
+     'metric_name': 'Order Review Revenue Declined',
+     'event_key': 'order-review-revenue-declined',
+     'metric_description': 'The total of orders Order Review declined, in US dollars.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
+    {'metric_key': 'order-review-false-decline',
+     'metric_name': 'Order Review False Decline',
+     'event_key': 'order-review-false-decline',
+     'metric_description': 'The total of orders Order Review declined that the store\'s risk rules '
+                           'would have approved, in US dollars: sales likely lost to good customers.',
+     'numeric': True,
+     'unit': '$',
+     'success_criteria': 'LowerThanBaseline',
+     'unit_aggregation_type': 'sum',
+     'randomization_units': ['user'],
+     'tags': ['ai-config', 'order-review', 'revenue', 'togglewear']},
     # Sent by pages/api/order-review/index.ts on every Order Review decision, on
     # the Order Decision agent's run: 1 when it gave no usable decision (a model
     # failed, its answer did not parse, or Jev could not answer), so the review
@@ -1367,13 +1448,18 @@ EXPERIMENTS = [
     # On an AI Config rather than a flag: the Cart Recovery agent's four
     # offers, on its returningCart rule (rule 0). Revenue decides it, since
     # 10% off can win the most orders and still bring in less. Orders, the
-    # Accuracy judge's score and tokens, as the cost of each line, are there
-    # to say why. The control is the first variation, Reminder Only.
+    # Accuracy judge's score and tokens are there to say why. AI Cost is
+    # LaunchDarkly's own metric (ld_autogen__ai-cost, $ld:ai:cost:total):
+    # each line's tokens priced from its model config, in US dollars, summed
+    # per shopper. Order Revenue over AI Cost is each arm's revenue per AI
+    # dollar. LaunchDarkly creates that metric once a project's first AI
+    # events arrive, so a new project may not have it yet when this runs
+    # (run_experiment in DemoBuilder.py). The control is the first variation, Reminder Only.
     {'requires': 'ai_config_created',
      'toggle_flag': None,
      'metrics': [['order-revenue', False], ['order-placed', False],
                  ['ai-judge-accuracy', False],
-                 ['ai-total-tokens', False]],
+                 ['ai-total-tokens', False], ['ld_autogen__ai-cost', False]],
      'experiment': {'exp_key': 'cart-recovery-offer',
                     'exp_name': '(Bayesian) AI Config Experiment: Cart Recovery Offer',
                     'exp_env': 'production',
